@@ -1,0 +1,151 @@
+load(
+    "//gregtech:rules.bzl",
+    "gt_craft",
+    "gt_fluid_extractor",
+    "gt_machine",
+    "gt_recipe",
+    "gt_steam_turbine",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+# ---------------------------------------------------------------------------
+# Steel & LV Machine Hull
+# ---------------------------------------------------------------------------
+
+gt_craft(
+    name = "steel_ingot",
+    duration_ticks = 400,
+    form = "ingot",
+    inputs = [
+        "//steam:iron_ingot",
+        "//raw:coal",
+    ],
+    material = "steel",
+    recipe_type = "bricked_blast_furnace",
+)
+
+gt_recipe(
+    name = "steel_plate",
+    duration_ticks = 100,
+    form = "plate",
+    inputs = [":steel_ingot"],
+    machine = "//steam:steam_forge_hammer",
+    material = "steel",
+    min_tier = "STEAM",
+    power = "//steam:small_coal_boiler",
+    required_machine_type = "forge_hammer",
+    steam_mb_per_t = 64,
+)
+
+gt_craft(
+    name = "lv_machine_hull",
+    form = "hull",
+    inputs = [
+        ":steel_plate",
+        "//steam:bronze_plate",
+    ],
+    material = "steel",
+    recipe_type = "crafting",
+)
+
+# ---------------------------------------------------------------------------
+# LV Power: Basic Steam Turbine (Steam FluidInfo -> 32 EU/t LV PowerInfo)
+# ---------------------------------------------------------------------------
+
+gt_steam_turbine(
+    name = "steam_turbine_lv",
+    amps = 1,
+    components = [":lv_machine_hull"],
+    steam = "//steam:small_coal_boiler",
+    steam_mb_per_t = 64,
+    tier = "LV",
+)
+
+# ---------------------------------------------------------------------------
+# LV Machines (max 32 EU/t)
+# ---------------------------------------------------------------------------
+
+gt_machine(
+    name = "lv_wiremill",
+    components = [":lv_machine_hull"],
+    machine_type = "wiremill",
+    material = "steel",
+    tier = "LV",
+)
+
+gt_machine(
+    name = "lv_assembler",
+    components = [":lv_machine_hull"],
+    machine_type = "assembler",
+    material = "steel",
+    tier = "LV",
+)
+
+gt_machine(
+    name = "lv_fluid_extractor",
+    components = [":lv_machine_hull"],
+    machine_type = "fluid_extractor",
+    material = "steel",
+    tier = "LV",
+)
+
+# ---------------------------------------------------------------------------
+# LV Processing & Fluid Handling
+# ---------------------------------------------------------------------------
+
+gt_recipe(
+    name = "copper_wire",
+    count = 2,
+    duration_ticks = 50,
+    eut = 16,
+    form = "wire",
+    inputs = ["//steam:copper_ingot_processed"],
+    machine = ":lv_wiremill",
+    material = "copper",
+    min_tier = "LV",
+    power = ":steam_turbine_lv",
+    required_machine_type = "wiremill",
+)
+
+gt_recipe(
+    name = "red_alloy_wire",
+    count = 2,
+    duration_ticks = 50,
+    eut = 16,
+    form = "wire",
+    inputs = ["//steam:red_alloy_ingot"],
+    machine = ":lv_wiremill",
+    material = "red_alloy",
+    min_tier = "LV",
+    power = ":steam_turbine_lv",
+    required_machine_type = "wiremill",
+)
+
+gt_fluid_extractor(
+    name = "molten_rubber",
+    amount_mb = 144,
+    duration_ticks = 40,
+    eut = 16,
+    fluid = "molten_rubber",
+    inputs = ["//raw:sticky_resin"],
+    machine = ":lv_fluid_extractor",
+    min_tier = "LV",
+    power = ":steam_turbine_lv",
+    temperature_k = 400,
+)
+
+gt_recipe(
+    name = "insulated_copper_cable",
+    count = 2,
+    duration_ticks = 80,
+    eut = 16,
+    fluids = [":molten_rubber"],
+    form = "cable",
+    inputs = [":copper_wire"],
+    machine = ":lv_assembler",
+    material = "copper",
+    min_tier = "LV",
+    power = ":steam_turbine_lv",
+    required_machine_type = "assembler",
+)

@@ -1,0 +1,4 @@
+module(
+    name = "gregtech_bazel",
+    version = "0.1.0",
+)

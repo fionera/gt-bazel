@@ -1,0 +1,117 @@
+load("//gregtech:rules.bzl", "gt_power_source", "gt_recipe")
+load("//gregtech:testing.bzl", "gt_analysis_failure_test", "gt_python_test")
+
+# ---------------------------------------------------------------------------
+# End-to-end manifest, byproduct, and fluid flow tests
+# ---------------------------------------------------------------------------
+
+gt_python_test(
+    name = "manifest_and_progression_test",
+    manifests = {
+        "circuit": "//circuits:lv_electronic_circuit",
+        "crushed_copper": "//steam:crushed_copper",
+        "copper_gold_byproduct": "//steam:copper_gold_byproduct",
+        "redstone_cinnabar_byproduct": "//steam:redstone_cinnabar_byproduct",
+        "water": "//raw:water",
+        "steam": "//steam:small_coal_boiler",
+        "turbine": "//lv:steam_turbine_lv",
+        "molten_rubber": "//lv:molten_rubber",
+        "insulated_copper_cable": "//lv:insulated_copper_cable",
+    },
+    output_group_manifests = {
+        "crushed_copper_gold_og:gold_dust": "//steam:crushed_copper",
+        "crushed_copper_cobalt_og:cobalt_dust": "//steam:crushed_copper",
+    },
+    src = "test_manifests.py",
+)
+
+# ---------------------------------------------------------------------------
+# Negative tests: Voltage explosions, under-voltage, and power kind mismatch
+# ---------------------------------------------------------------------------
+
+gt_power_source(
+    name = "mv_power_bus",
+    amps = 1,
+    tier = "MV",
+)
+
+gt_power_source(
+    name = "ulv_power_bus",
+    amps = 1,
+    tier = "ULV",
+)
+
+gt_recipe(
+    name = "boom_mv_into_lv_wiremill",
+    eut = 16,
+    form = "wire",
+    inputs = ["//steam:copper_ingot_processed"],
+    machine = "//lv:lv_wiremill",
+    material = "copper",
+    min_tier = "LV",
+    power = ":mv_power_bus",
+    required_machine_type = "wiremill",
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "overvoltage_mv_into_lv_test",
+    expected_error = "BOOM! Overvoltage explosion",
+    target_under_test = ":boom_mv_into_lv_wiremill",
+)
+
+gt_recipe(
+    name = "boom_lv_into_steam_macerator",
+    form = "crushed",
+    inputs = ["//raw:copper_ore"],
+    machine = "//steam:steam_macerator",
+    material = "copper",
+    min_tier = "STEAM",
+    power = "//lv:steam_turbine_lv",
+    required_machine_type = "macerator",
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "overvoltage_lv_into_steam_test",
+    expected_error = "BOOM! Overvoltage explosion",
+    target_under_test = ":boom_lv_into_steam_macerator",
+)
+
+gt_recipe(
+    name = "fail_ulv_for_lv_recipe",
+    eut = 16,
+    form = "wire",
+    inputs = ["//steam:copper_ingot_processed"],
+    machine = "//lv:lv_wiremill",
+    material = "copper",
+    min_tier = "LV",
+    power = ":ulv_power_bus",
+    required_machine_type = "wiremill",
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "undervoltage_ulv_for_lv_recipe_test",
+    expected_error = "Under-voltage error",
+    target_under_test = ":fail_ulv_for_lv_recipe",
+)
+
+gt_recipe(
+    name = "fail_steam_into_lv_wiremill",
+    eut = 16,
+    form = "wire",
+    inputs = ["//steam:copper_ingot_processed"],
+    machine = "//lv:lv_wiremill",
+    material = "copper",
+    min_tier = "LV",
+    power = "//steam:small_coal_boiler",
+    required_machine_type = "wiremill",
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "power_kind_mismatch_steam_into_lv_test",
+    expected_error = "Power kind mismatch",
+    target_under_test = ":fail_steam_into_lv_wiremill",
+)

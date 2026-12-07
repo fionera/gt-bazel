@@ -1,0 +1,23 @@
+load("//gregtech:rules.bzl", "gt_recipe")
+
+package(default_visibility = ["//visibility:public"])
+
+gt_recipe(
+    name = "lv_electronic_circuit",
+    count = 1,
+    duration_ticks = 200,
+    eut = 30,
+    form = "circuit",
+    inputs = [
+        "//steam:coated_circuit_board",
+        "//steam:vacuum_tube",
+        "//steam:resistor",
+        "//lv:insulated_copper_cable",
+        "//lv:red_alloy_wire",
+    ],
+    machine = "//lv:lv_assembler",
+    material = "electronic",
+    min_tier = "LV",
+    power = "//lv:steam_turbine_lv",
+    required_machine_type = "assembler",
+)

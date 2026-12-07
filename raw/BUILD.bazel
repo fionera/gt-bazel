@@ -1,0 +1,62 @@
+load("//gregtech:rules.bzl", "gt_fluid_source", "gt_raw_item")
+
+package(default_visibility = ["//visibility:public"])
+
+gt_raw_item(
+    name = "iron_ore",
+    form = "ore",
+    material = "iron",
+)
+
+gt_raw_item(
+    name = "copper_ore",
+    form = "ore",
+    material = "copper",
+)
+
+gt_raw_item(
+    name = "tin_ore",
+    form = "ore",
+    material = "tin",
+)
+
+gt_raw_item(
+    name = "redstone_ore",
+    form = "ore",
+    material = "redstone",
+)
+
+gt_raw_item(
+    name = "coal",
+    count = 8,
+    form = "ore",
+    material = "coal",
+)
+
+gt_raw_item(
+    name = "sticky_resin",
+    count = 4,
+    form = "component",
+    material = "rubber",
+)
+
+gt_raw_item(
+    name = "wood_planks",
+    count = 4,
+    form = "plate",
+    material = "wood",
+)
+
+gt_raw_item(
+    name = "sand",
+    count = 4,
+    form = "dust",
+    material = "silicon_dioxide",
+)
+
+gt_fluid_source(
+    name = "water",
+    amount_mb = 16000,
+    fluid = "water",
+    temperature_k = 295,
+)

@@ -1,0 +1,273 @@
+load(
+    "//gregtech:rules.bzl",
+    "gt_boiler",
+    "gt_byproduct",
+    "gt_craft",
+    "gt_macerator",
+    "gt_machine",
+    "gt_recipe",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+# ---------------------------------------------------------------------------
+# Primitive smelting & Bronze Age foundation
+# ---------------------------------------------------------------------------
+
+gt_craft(
+    name = "iron_ingot",
+    form = "ingot",
+    inputs = ["//raw:iron_ore"],
+    material = "iron",
+    recipe_type = "furnace",
+)
+
+gt_craft(
+    name = "copper_ingot",
+    count = 3,
+    form = "ingot",
+    inputs = ["//raw:copper_ore"],
+    material = "copper",
+    recipe_type = "furnace",
+)
+
+gt_craft(
+    name = "tin_ingot",
+    form = "ingot",
+    inputs = ["//raw:tin_ore"],
+    material = "tin",
+    recipe_type = "furnace",
+)
+
+gt_craft(
+    name = "bronze_ingot",
+    count = 4,
+    form = "ingot",
+    inputs = [
+        ":copper_ingot",
+        ":tin_ingot",
+    ],
+    material = "bronze",
+    recipe_type = "primitive_alloy",
+)
+
+gt_craft(
+    name = "bronze_plate",
+    count = 2,
+    form = "plate",
+    inputs = [":bronze_ingot"],
+    material = "bronze",
+    recipe_type = "hammer_crafting",
+)
+
+gt_craft(
+    name = "glass",
+    form = "component",
+    inputs = ["//raw:sand"],
+    material = "glass",
+    recipe_type = "furnace",
+)
+
+# ---------------------------------------------------------------------------
+# Steam generation (Small Coal Boiler)
+# ---------------------------------------------------------------------------
+
+gt_boiler(
+    name = "small_coal_boiler",
+    components = [":bronze_plate"],
+    fuel = "//raw:coal",
+    steam_mb = 16000,
+    steam_mb_per_t = 120,
+    water = "//raw:water",
+)
+
+# ---------------------------------------------------------------------------
+# Steam machines
+# ---------------------------------------------------------------------------
+
+gt_machine(
+    name = "steam_macerator",
+    components = [":bronze_plate"],
+    machine_type = "macerator",
+    material = "bronze",
+    tier = "STEAM",
+)
+
+gt_machine(
+    name = "steam_forge_hammer",
+    components = [":bronze_plate"],
+    machine_type = "forge_hammer",
+    material = "bronze",
+    tier = "STEAM",
+)
+
+gt_machine(
+    name = "steam_alloy_smelter",
+    components = [":bronze_plate"],
+    machine_type = "alloy_smelter",
+    material = "bronze",
+    tier = "STEAM",
+)
+
+gt_machine(
+    name = "steam_extractor",
+    components = [":bronze_plate"],
+    machine_type = "extractor",
+    material = "bronze",
+    tier = "STEAM",
+)
+
+# ---------------------------------------------------------------------------
+# Steam ore processing with byproducts (OutputGroupInfo + gt_byproduct)
+# ---------------------------------------------------------------------------
+
+gt_macerator(
+    name = "crushed_copper",
+    byproducts = {
+        "gold_dust": "gold_dust:gold:dust:1:10",
+        "cobalt_dust": "cobalt_dust:cobalt:dust:1:5",
+    },
+    count = 2,
+    duration_ticks = 200,
+    form = "crushed",
+    inputs = ["//raw:copper_ore"],
+    machine = ":steam_macerator",
+    material = "copper",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    steam_mb_per_t = 64,
+)
+
+gt_byproduct(
+    name = "copper_gold_byproduct",
+    byproduct = "gold_dust",
+    src = ":crushed_copper",
+)
+
+gt_macerator(
+    name = "redstone_dust",
+    byproducts = {
+        "cinnabar_dust": "cinnabar_dust:cinnabar:dust:1:15",
+    },
+    count = 4,
+    duration_ticks = 200,
+    form = "dust",
+    inputs = ["//raw:redstone_ore"],
+    machine = ":steam_macerator",
+    material = "redstone",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    steam_mb_per_t = 64,
+)
+
+gt_byproduct(
+    name = "redstone_cinnabar_byproduct",
+    byproduct = "cinnabar_dust",
+    src = ":redstone_dust",
+)
+
+# ---------------------------------------------------------------------------
+# Steam-age components
+# ---------------------------------------------------------------------------
+
+gt_craft(
+    name = "copper_ingot_processed",
+    count = 2,
+    form = "ingot",
+    inputs = [":crushed_copper"],
+    material = "copper",
+    recipe_type = "furnace",
+)
+
+gt_recipe(
+    name = "iron_plate",
+    duration_ticks = 80,
+    form = "plate",
+    inputs = [":iron_ingot"],
+    machine = ":steam_forge_hammer",
+    material = "iron",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    required_machine_type = "forge_hammer",
+    steam_mb_per_t = 64,
+)
+
+gt_recipe(
+    name = "red_alloy_ingot",
+    duration_ticks = 100,
+    form = "ingot",
+    inputs = [
+        ":copper_ingot_processed",
+        ":redstone_dust",
+    ],
+    machine = ":steam_alloy_smelter",
+    material = "red_alloy",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    required_machine_type = "alloy_smelter",
+    steam_mb_per_t = 64,
+)
+
+gt_recipe(
+    name = "glass_tube",
+    duration_ticks = 120,
+    form = "component",
+    inputs = [":glass"],
+    machine = ":steam_alloy_smelter",
+    material = "glass",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    required_machine_type = "alloy_smelter",
+    steam_mb_per_t = 64,
+)
+
+gt_recipe(
+    name = "raw_rubber_dust",
+    count = 3,
+    duration_ticks = 100,
+    form = "dust",
+    inputs = ["//raw:sticky_resin"],
+    machine = ":steam_extractor",
+    material = "rubber",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    required_machine_type = "extractor",
+    steam_mb_per_t = 64,
+)
+
+gt_craft(
+    name = "vacuum_tube",
+    count = 2,
+    form = "component",
+    inputs = [
+        ":glass_tube",
+        ":copper_ingot_processed",
+        ":iron_plate",
+    ],
+    material = "electronic",
+    recipe_type = "crafting",
+)
+
+gt_craft(
+    name = "resistor",
+    count = 2,
+    form = "component",
+    inputs = [
+        "//raw:coal",
+        ":copper_ingot_processed",
+        "//raw:wood_planks",
+    ],
+    material = "electronic",
+    recipe_type = "crafting",
+)
+
+gt_craft(
+    name = "coated_circuit_board",
+    form = "component",
+    inputs = [
+        "//raw:wood_planks",
+        "//raw:sticky_resin",
+    ],
+    material = "wood",
+    recipe_type = "crafting",
+)
