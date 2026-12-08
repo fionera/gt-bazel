@@ -3,9 +3,11 @@ load(
     "gt_boiler",
     "gt_byproduct",
     "gt_craft",
+    "gt_leftover",
     "gt_macerator",
     "gt_machine",
     "gt_recipe",
+    "gt_trash_can",
 )
 
 package(default_visibility = ["//visibility:public"])
@@ -16,8 +18,9 @@ package(default_visibility = ["//visibility:public"])
 
 gt_craft(
     name = "iron_ingot",
+    duration_ticks = 20,
     form = "ingot",
-    inputs = ["//raw:iron_ore"],
+    inputs = {"//raw:iron_ore": "1"},
     material = "iron",
     recipe_type = "furnace",
 )
@@ -25,16 +28,18 @@ gt_craft(
 gt_craft(
     name = "copper_ingot",
     count = 3,
+    duration_ticks = 20,
     form = "ingot",
-    inputs = ["//raw:copper_ore"],
+    inputs = {"//raw:copper_ore": "1"},
     material = "copper",
     recipe_type = "furnace",
 )
 
 gt_craft(
     name = "tin_ingot",
+    duration_ticks = 20,
     form = "ingot",
-    inputs = ["//raw:tin_ore"],
+    inputs = {"//raw:tin_ore": "1"},
     material = "tin",
     recipe_type = "furnace",
 )
@@ -42,11 +47,12 @@ gt_craft(
 gt_craft(
     name = "bronze_ingot",
     count = 4,
+    duration_ticks = 40,
     form = "ingot",
-    inputs = [
-        ":copper_ingot",
-        ":tin_ingot",
-    ],
+    inputs = {
+        ":copper_ingot": "3",
+        ":tin_ingot": "1",
+    },
     material = "bronze",
     recipe_type = "primitive_alloy",
 )
@@ -54,16 +60,19 @@ gt_craft(
 gt_craft(
     name = "bronze_plate",
     count = 2,
+    duration_ticks = 20,
     form = "plate",
-    inputs = [":bronze_ingot"],
+    inputs = {":bronze_ingot": "4"},
     material = "bronze",
     recipe_type = "hammer_crafting",
 )
 
 gt_craft(
     name = "glass",
+    count = 4,
+    duration_ticks = 20,
     form = "component",
-    inputs = ["//raw:sand"],
+    inputs = {"//raw:sand": "4"},
     material = "glass",
     recipe_type = "furnace",
 )
@@ -75,6 +84,7 @@ gt_craft(
 gt_boiler(
     name = "small_coal_boiler",
     components = [":bronze_plate"],
+    duration_ticks = 20,
     fuel = "//raw:coal",
     steam_mb = 16000,
     steam_mb_per_t = 120,
@@ -130,7 +140,7 @@ gt_macerator(
     count = 2,
     duration_ticks = 200,
     form = "crushed",
-    inputs = ["//raw:copper_ore"],
+    inputs = {"//raw:copper_ore": "1"},
     machine = ":steam_macerator",
     material = "copper",
     min_tier = "STEAM",
@@ -152,7 +162,7 @@ gt_macerator(
     count = 4,
     duration_ticks = 200,
     form = "dust",
-    inputs = ["//raw:redstone_ore"],
+    inputs = {"//raw:redstone_ore": "1"},
     machine = ":steam_macerator",
     material = "redstone",
     min_tier = "STEAM",
@@ -167,14 +177,15 @@ gt_byproduct(
 )
 
 # ---------------------------------------------------------------------------
-# Steam-age components
+# Steam-age components (with strict item accounting & leftover routing)
 # ---------------------------------------------------------------------------
 
 gt_craft(
     name = "copper_ingot_processed",
     count = 2,
+    duration_ticks = 20,
     form = "ingot",
-    inputs = [":crushed_copper"],
+    inputs = {":crushed_copper": "2"},
     material = "copper",
     recipe_type = "furnace",
 )
@@ -183,7 +194,7 @@ gt_recipe(
     name = "iron_plate",
     duration_ticks = 80,
     form = "plate",
-    inputs = [":iron_ingot"],
+    inputs = {":iron_ingot": "1"},
     machine = ":steam_forge_hammer",
     material = "iron",
     min_tier = "STEAM",
@@ -192,14 +203,16 @@ gt_recipe(
     steam_mb_per_t = 64,
 )
 
+# Consumes 1 of 2 copper_ingot_processed; exports the 1 leftover ingot for vacuum_tube!
 gt_recipe(
     name = "red_alloy_ingot",
     duration_ticks = 100,
+    export_leftovers = True,
     form = "ingot",
-    inputs = [
-        ":copper_ingot_processed",
-        ":redstone_dust",
-    ],
+    inputs = {
+        ":copper_ingot_processed": "1",
+        ":redstone_dust": "4",
+    },
     machine = ":steam_alloy_smelter",
     material = "red_alloy",
     min_tier = "STEAM",
@@ -208,11 +221,20 @@ gt_recipe(
     steam_mb_per_t = 64,
 )
 
+gt_leftover(
+    name = "leftover_copper_from_red_alloy",
+    item = "copper_ingot_processed",
+    src = ":red_alloy_ingot",
+)
+
+# Consumes 2 of 4 glass; exports 2 leftover glass which can be disposed in gt_trash_can.
 gt_recipe(
     name = "glass_tube",
+    count = 2,
     duration_ticks = 120,
+    export_leftovers = True,
     form = "component",
-    inputs = [":glass"],
+    inputs = {":glass": "2"},
     machine = ":steam_alloy_smelter",
     material = "glass",
     min_tier = "STEAM",
@@ -221,12 +243,18 @@ gt_recipe(
     steam_mb_per_t = 64,
 )
 
+gt_trash_can(
+    name = "dispose_excess_glass",
+    item = "glass",
+    src = ":glass_tube",
+)
+
 gt_recipe(
     name = "raw_rubber_dust",
     count = 3,
     duration_ticks = 100,
     form = "dust",
-    inputs = ["//raw:sticky_resin"],
+    inputs = {"//raw:sticky_resin": "4"},
     machine = ":steam_extractor",
     material = "rubber",
     min_tier = "STEAM",
@@ -238,12 +266,13 @@ gt_recipe(
 gt_craft(
     name = "vacuum_tube",
     count = 2,
+    duration_ticks = 20,
     form = "component",
-    inputs = [
-        ":glass_tube",
-        ":copper_ingot_processed",
-        ":iron_plate",
-    ],
+    inputs = {
+        ":glass_tube": "2",
+        ":leftover_copper_from_red_alloy": "1",
+        ":iron_plate": "1",
+    },
     material = "electronic",
     recipe_type = "crafting",
 )
@@ -251,23 +280,33 @@ gt_craft(
 gt_craft(
     name = "resistor",
     count = 2,
+    duration_ticks = 20,
+    export_leftovers = True,
     form = "component",
-    inputs = [
-        "//raw:coal",
-        ":copper_ingot_processed",
-        "//raw:wood_planks",
-    ],
+    inputs = {
+        "//raw:coal": "2",
+        ":copper_ingot_processed": "2",
+        "//raw:wood_planks": "1",
+    },
     material = "electronic",
     recipe_type = "crafting",
 )
 
+gt_leftover(
+    name = "leftover_wood_from_resistor",
+    item = "wood_planks",
+    src = ":resistor",
+)
+
 gt_craft(
     name = "coated_circuit_board",
+    count = 1,
+    duration_ticks = 20,
     form = "component",
-    inputs = [
-        "//raw:wood_planks",
-        "//raw:sticky_resin",
-    ],
+    inputs = {
+        ":leftover_wood_from_resistor": "3",
+        "//raw:sticky_resin": "4",
+    },
     material = "wood",
     recipe_type = "crafting",
 )

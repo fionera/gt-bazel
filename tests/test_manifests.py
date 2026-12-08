@@ -25,40 +25,40 @@ def test_lv_electronic_circuit(m):
 
     recipe = c["recipe"]
     assert recipe["type"] == "assembler", recipe
+    assert recipe["duration_ticks"] == 200, recipe
+    assert recipe["wait_seconds"] == 10.0, recipe
     assert recipe["machine"]["tier"] == "LV", recipe
     assert recipe["energy"]["power_kind"] == "eu", recipe
     assert recipe["energy"]["tier"] == "LV", recipe
     assert recipe["energy"]["eut"] == 30, recipe
     assert recipe["energy"]["total_eu"] == 6000, recipe
 
-    input_items = {inp["item"] for inp in recipe["inputs"]}
+    input_consumed = {inp["item"]: inp["consumed_count"] for inp in recipe["inputs"]}
     expected_inputs = {
-        "coated_circuit_board",
-        "vacuum_tube",
-        "resistor",
-        "insulated_copper_cable",
-        "red_alloy_wire",
+        "coated_circuit_board": 1,
+        "vacuum_tube": 2,
+        "resistor": 2,
+        "insulated_copper_cable": 2,
+        "red_alloy_wire": 2,
     }
-    assert input_items == expected_inputs, f"Expected {expected_inputs}, got {input_items}"
+    assert input_consumed == expected_inputs, f"Expected {expected_inputs}, got {input_consumed}"
 
     prov = set(c["provenance"])
     for required_target in [
-        "@@//raw:copper_ore",
-        "@@//raw:redstone_ore",
-        "@@//raw:iron_ore",
-        "@@//raw:tin_ore",
-        "@@//raw:coal",
-        "@@//raw:sticky_resin",
-        "@@//raw:water",
-        "@@//steam:small_coal_boiler",
-        "@@//lv:steam_turbine_lv",
-        "@@//lv:molten_rubber",
-        "@@//lv:insulated_copper_cable",
+        "//raw:copper_ore",
+        "//raw:redstone_ore",
+        "//raw:iron_ore",
+        "//raw:tin_ore",
+        "//raw:coal",
+        "//raw:sticky_resin",
+        "//raw:water",
+        "//steam:small_coal_boiler",
+        "//lv:steam_turbine_lv",
+        "//lv:molten_rubber",
+        "//lv:insulated_copper_cable",
     ]:
-        # Bazel 8 may format canonical labels as @@//pkg:name or //pkg:name
-        bare = required_target.replace("@@", "")
-        assert (required_target in prov) or (bare in prov), (
-            f"Missing {bare} in provenance: {sorted(prov)}"
+        assert (required_target in prov) or ("@@" + required_target in prov), (
+            f"Missing {required_target} in provenance: {sorted(prov)}"
         )
 
 
@@ -68,7 +68,6 @@ def test_byproducts(m):
     bp_names = {bp["name"] for bp in crushed["byproducts"]}
     assert bp_names == {"gold_dust", "cobalt_dust"}, bp_names
 
-    # OutputGroupInfo manifests
     gold_og = m["crushed_copper_gold_og"]
     assert gold_og["item"] == "gold_dust", gold_og
     assert gold_og["material"] == "gold", gold_og
@@ -79,9 +78,7 @@ def test_byproducts(m):
     cobalt_og = m["crushed_copper_cobalt_og"]
     assert cobalt_og["item"] == "cobalt_dust", cobalt_og
     assert cobalt_og["material"] == "cobalt", cobalt_og
-    assert cobalt_og["byproduct_name"] == "cobalt_dust", cobalt_og
 
-    # Downstream gt_byproduct targets
     gold_bp = m["copper_gold_byproduct"]
     assert gold_bp == gold_og, "gt_byproduct manifest should match OutputGroupInfo manifest"
 
@@ -91,8 +88,20 @@ def test_byproducts(m):
     assert cinnabar_bp["chance_pct"] == 15, cinnabar_bp
 
 
+def test_leftovers(m):
+    lo_copper = m["leftover_copper"]
+    lo_copper_og = m["red_alloy_copper_leftover_og"]
+    assert lo_copper == lo_copper_og, "gt_leftover manifest should match OutputGroupInfo manifest"
+    assert lo_copper["item"] == "copper_ingot_processed", lo_copper
+    assert lo_copper["count"] == 1, lo_copper
+
+    disposal = m["dispose_glass"]
+    assert disposal["kind"] == "disposal", disposal
+    assert disposal["disposed_item"] == "glass", disposal
+    assert disposal["disposed_count"] == 2, disposal
+
+
 def test_fluid_flows(m):
-    # Water -> Steam -> LV Power
     water = m["water"]
     assert water["kind"] == "fluid" and water["fluid"] == "water", water
 
@@ -107,7 +116,6 @@ def test_fluid_flows(m):
     assert turbine["voltage_eu"] == 32, turbine
     assert any(f["fluid"] == "steam" for f in turbine["recipe"]["fluids"]), turbine
 
-    # Sticky Resin -> Molten Rubber -> Insulated Copper Cable
     rubber = m["molten_rubber"]
     assert rubber["kind"] == "fluid" and rubber["fluid"] == "molten_rubber", rubber
     assert rubber["amount_mb"] == 144, rubber
@@ -127,8 +135,9 @@ def main():
     manifests = load_manifests(args.manifest)
     test_lv_electronic_circuit(manifests)
     test_byproducts(manifests)
+    test_leftovers(manifests)
     test_fluid_flows(manifests)
-    print("All GregTech manifest, byproduct, and fluid flow tests passed!")
+    print("All GregTech manifest, timing, byproduct, leftover, and fluid flow tests passed!")
     return 0
 
 

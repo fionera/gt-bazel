@@ -49,3 +49,10 @@ ByproductsInfo = provider(
         "byproducts": "Dict[str, ItemInfo]: named secondary outputs produced by a processing recipe.",
     },
 )
+
+LeftoversInfo = provider(
+    doc = "Maps leftover item names to their ItemInfo providers for downstream gt_leftover or gt_trash_can handling.",
+    fields = {
+        "leftovers": "Dict[str, ItemInfo]: named leftover item stacks from a craft or recipe.",
+    },
+)

@@ -1,8 +1,23 @@
+load("//gregtech:settings.bzl", "bool_flag", "int_flag")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "providers.bzl",
     "rules.bzl",
+    "settings.bzl",
     "testing.bzl",
     "tiers.bzl",
 ])
+
+# When True (default), GregTech actions sleep for duration_ticks / tps seconds.
+bool_flag(
+    name = "realtime",
+    build_setting_default = True,
+)
+
+# Minecraft ticks per second (default 20 TPS => 20 ticks = 1.0 second).
+int_flag(
+    name = "tps",
+    build_setting_default = 20,
+)

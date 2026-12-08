@@ -16,11 +16,12 @@ package(default_visibility = ["//visibility:public"])
 gt_craft(
     name = "steel_ingot",
     duration_ticks = 400,
+    export_leftovers = True,
     form = "ingot",
-    inputs = [
-        "//steam:iron_ingot",
-        "//raw:coal",
-    ],
+    inputs = {
+        "//steam:iron_ingot": "1",
+        "//raw:coal": "2",
+    },
     material = "steel",
     recipe_type = "bricked_blast_furnace",
 )
@@ -29,7 +30,7 @@ gt_recipe(
     name = "steel_plate",
     duration_ticks = 100,
     form = "plate",
-    inputs = [":steel_ingot"],
+    inputs = {":steel_ingot": "1"},
     machine = "//steam:steam_forge_hammer",
     material = "steel",
     min_tier = "STEAM",
@@ -40,11 +41,12 @@ gt_recipe(
 
 gt_craft(
     name = "lv_machine_hull",
+    duration_ticks = 20,
     form = "hull",
-    inputs = [
-        ":steel_plate",
-        "//steam:bronze_plate",
-    ],
+    inputs = {
+        ":steel_plate": "1",
+        "//steam:bronze_plate": "2",
+    },
     material = "steel",
     recipe_type = "crafting",
 )
@@ -57,6 +59,7 @@ gt_steam_turbine(
     name = "steam_turbine_lv",
     amps = 1,
     components = [":lv_machine_hull"],
+    duration_ticks = 10,
     steam = "//steam:small_coal_boiler",
     steam_mb_per_t = 64,
     tier = "LV",
@@ -100,7 +103,7 @@ gt_recipe(
     duration_ticks = 50,
     eut = 16,
     form = "wire",
-    inputs = ["//steam:copper_ingot_processed"],
+    inputs = {"//steam:copper_ingot_processed": "2"},
     machine = ":lv_wiremill",
     material = "copper",
     min_tier = "LV",
@@ -114,7 +117,7 @@ gt_recipe(
     duration_ticks = 50,
     eut = 16,
     form = "wire",
-    inputs = ["//steam:red_alloy_ingot"],
+    inputs = {"//steam:red_alloy_ingot": "1"},
     machine = ":lv_wiremill",
     material = "red_alloy",
     min_tier = "LV",
@@ -128,7 +131,7 @@ gt_fluid_extractor(
     duration_ticks = 40,
     eut = 16,
     fluid = "molten_rubber",
-    inputs = ["//raw:sticky_resin"],
+    inputs = {"//raw:sticky_resin": "4"},
     machine = ":lv_fluid_extractor",
     min_tier = "LV",
     power = ":steam_turbine_lv",
@@ -142,7 +145,7 @@ gt_recipe(
     eut = 16,
     fluids = [":molten_rubber"],
     form = "cable",
-    inputs = [":copper_wire"],
+    inputs = {":copper_wire": "2"},
     machine = ":lv_assembler",
     material = "copper",
     min_tier = "LV",

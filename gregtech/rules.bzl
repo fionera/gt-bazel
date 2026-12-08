@@ -1,6 +1,15 @@
 """Starlark rules for GregTech in Bazel (Steam Age -> LV Electronic Circuit)."""
 
-load("//gregtech:providers.bzl", "ByproductsInfo", "FluidInfo", "ItemInfo", "MachineInfo", "PowerInfo")
+load(
+    "//gregtech:providers.bzl",
+    "ByproductsInfo",
+    "FluidInfo",
+    "ItemInfo",
+    "LeftoversInfo",
+    "MachineInfo",
+    "PowerInfo",
+)
+load("//gregtech:settings.bzl", "RealtimeInfo", "TpsInfo")
 load(
     "//gregtech:tiers.bzl",
     "TIER_VOLTAGE",
@@ -16,6 +25,17 @@ _PROCESSOR_ATTR = attr.label(
     cfg = "exec",
 )
 
+_TIMING_ATTRS = {
+    "_realtime": attr.label(default = Label("//gregtech:realtime")),
+    "_tps": attr.label(default = Label("//gregtech:tps")),
+}
+
+def _timing_fields(ctx):
+    return {
+        "realtime": ctx.attr._realtime[RealtimeInfo].value,
+        "tps": ctx.attr._tps[TpsInfo].value,
+    }
+
 def _run_processor(ctx, spec, inputs, outputs, mnemonic, progress_message):
     spec_file = ctx.actions.declare_file(ctx.label.name + ".spec.json")
     ctx.actions.write(
@@ -29,6 +49,80 @@ def _run_processor(ctx, spec, inputs, outputs, mnemonic, progress_message):
         outputs = outputs,
         mnemonic = mnemonic,
         progress_message = progress_message,
+    )
+
+def _validate_inputs_and_leftovers(ctx, inputs_dict, export_leftovers):
+    """Validates exact item consumption counts and enforces leftover handling.
+
+    Returns:
+        (input_files, input_consumed_counts, leftover_specs, leftover_infos, leftover_output_groups, extra_outputs)
+    """
+    input_files = []
+    input_consumed_counts = []
+    leftover_specs = []
+    leftover_infos = {}
+    leftover_output_groups = {}
+    extra_outputs = []
+
+    for dep, need_str in inputs_dict.items():
+        need = int(need_str)
+        if need <= 0:
+            fail("Recipe '{}' must consume a positive count of '{}', got {}.".format(
+                ctx.label,
+                dep.label,
+                need,
+            ))
+        info = dep[ItemInfo]
+        if info.count < need:
+            fail("Insufficient input: recipe '{}' requires {}x '{}', but {} only provides {}x.".format(
+                ctx.label,
+                need,
+                info.item,
+                dep.label,
+                info.count,
+            ))
+        input_files.append(info.manifest)
+        input_consumed_counts.append(need)
+
+        leftover = info.count - need
+        if leftover > 0:
+            if not export_leftovers:
+                fail(
+                    "Unhandled leftover: {} provides {}x '{}', recipe '{}' consumes {}x, leaving {}x unhandled! " +
+                    "Set export_leftovers = True and route the leftover via gt_leftover or gt_trash_can, or supply exact counts.".format(
+                        dep.label,
+                        info.count,
+                        info.item,
+                        ctx.label,
+                        need,
+                        leftover,
+                    ),
+                )
+            lo_file = ctx.actions.declare_file("{}.leftover.{}.gt.json".format(ctx.label.name, info.item))
+            extra_outputs.append(lo_file)
+            leftover_specs.append({
+                "item": info.item,
+                "material": info.material,
+                "form": info.form,
+                "count": leftover,
+                "output": lo_file.path,
+            })
+            leftover_infos[info.item] = ItemInfo(
+                item = info.item,
+                material = info.material,
+                form = info.form,
+                count = leftover,
+                manifest = lo_file,
+            )
+            leftover_output_groups["leftover_" + info.item] = depset([lo_file])
+
+    return (
+        input_files,
+        input_consumed_counts,
+        leftover_specs,
+        leftover_infos,
+        leftover_output_groups,
+        extra_outputs,
     )
 
 # ---------------------------------------------------------------------------
@@ -54,7 +148,7 @@ def _gt_raw_item_impl(ctx):
         inputs = [],
         outputs = [out],
         mnemonic = "GTRawItem",
-        progress_message = "Extracting raw GregTech resource %s" % item_name,
+        progress_message = "Extracting raw GregTech resource %s (x%d)" % (item_name, ctx.attr.count),
     )
     return [
         DefaultInfo(files = depset([out])),
@@ -159,15 +253,17 @@ def _gt_machine_impl(ctx):
     max_v = TIER_VOLTAGE[ctx.attr.tier]
     out = ctx.actions.declare_file(ctx.label.name + ".machine.json")
 
-    input_files = []
-    for dep in ctx.attr.components:
-        input_files.append(dep[ItemInfo].manifest)
+    input_files = [dep[ItemInfo].manifest for dep in ctx.attr.components]
+    timing = _timing_fields(ctx)
 
     spec = {
         "action": "machine",
         "target": str(ctx.label),
         "item": ctx.label.name,
         "material": ctx.attr.material,
+        "duration_ticks": ctx.attr.duration_ticks,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
         "machine": {
             "machine_type": ctx.attr.machine_type,
             "tier": ctx.attr.tier,
@@ -204,13 +300,14 @@ def _gt_machine_impl(ctx):
 
 gt_machine = rule(
     implementation = _gt_machine_impl,
-    attrs = {
+    attrs = dict({
         "machine_type": attr.string(mandatory = True),
         "tier": attr.string(mandatory = True),
         "material": attr.string(default = "bronze"),
         "components": attr.label_list(providers = [ItemInfo], default = []),
+        "duration_ticks": attr.int(default = 0),
         "_processor": _PROCESSOR_ATTR,
-    },
+    }, **_TIMING_ATTRS),
 )
 
 # ---------------------------------------------------------------------------
@@ -226,6 +323,7 @@ def _gt_boiler_impl(ctx):
     for dep in ctx.attr.components:
         input_files.append(dep[ItemInfo].manifest)
     fluid_files = [water_info.manifest]
+    timing = _timing_fields(ctx)
 
     out = ctx.actions.declare_file(ctx.label.name + ".steam.json")
     spec = {
@@ -236,6 +334,9 @@ def _gt_boiler_impl(ctx):
         "amount_mb": ctx.attr.steam_mb,
         "temperature_k": 373,
         "steam_mb_per_t": ctx.attr.steam_mb_per_t,
+        "duration_ticks": ctx.attr.duration_ticks,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
         "input_manifests": [f.path for f in input_files],
         "fluid_manifests": [f.path for f in fluid_files],
         "output": out.path,
@@ -246,7 +347,11 @@ def _gt_boiler_impl(ctx):
         inputs = input_files + fluid_files,
         outputs = [out],
         mnemonic = "GTBoiler",
-        progress_message = "Boiling water into steam (%d mB/t) in %s" % (ctx.attr.steam_mb_per_t, ctx.label.name),
+        progress_message = "Boiling water into steam (%d mB/t, %dt) in %s" % (
+            ctx.attr.steam_mb_per_t,
+            ctx.attr.duration_ticks,
+            ctx.label.name,
+        ),
     )
     return [
         DefaultInfo(files = depset([out])),
@@ -268,14 +373,15 @@ def _gt_boiler_impl(ctx):
 
 gt_boiler = rule(
     implementation = _gt_boiler_impl,
-    attrs = {
+    attrs = dict({
         "fuel": attr.label(providers = [ItemInfo], mandatory = True),
         "water": attr.label(providers = [FluidInfo], mandatory = True),
         "components": attr.label_list(providers = [ItemInfo], default = []),
         "steam_mb": attr.int(default = 16000),
         "steam_mb_per_t": attr.int(default = 120),
+        "duration_ticks": attr.int(default = 20),
         "_processor": _PROCESSOR_ATTR,
-    },
+    }, **_TIMING_ATTRS),
 )
 
 # ---------------------------------------------------------------------------
@@ -293,6 +399,7 @@ def _gt_steam_turbine_impl(ctx):
     voltage = TIER_VOLTAGE[ctx.attr.tier]
     input_files = [dep[ItemInfo].manifest for dep in ctx.attr.components]
     fluid_files = [steam_info.manifest]
+    timing = _timing_fields(ctx)
 
     out = ctx.actions.declare_file(ctx.label.name + ".power.json")
     spec = {
@@ -303,6 +410,9 @@ def _gt_steam_turbine_impl(ctx):
         "amps": ctx.attr.amps,
         "steam_mb_per_t": ctx.attr.steam_mb_per_t,
         "source": str(ctx.label),
+        "duration_ticks": ctx.attr.duration_ticks,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
         "input_manifests": [f.path for f in input_files],
         "fluid_manifests": [f.path for f in fluid_files],
         "output": out.path,
@@ -329,14 +439,15 @@ def _gt_steam_turbine_impl(ctx):
 
 gt_steam_turbine = rule(
     implementation = _gt_steam_turbine_impl,
-    attrs = {
+    attrs = dict({
         "steam": attr.label(providers = [FluidInfo], mandatory = True),
         "components": attr.label_list(providers = [ItemInfo], default = []),
         "tier": attr.string(default = "LV"),
         "amps": attr.int(default = 1),
         "steam_mb_per_t": attr.int(default = 64),
+        "duration_ticks": attr.int(default = 10),
         "_processor": _PROCESSOR_ATTR,
-    },
+    }, **_TIMING_ATTRS),
 )
 
 # ---------------------------------------------------------------------------
@@ -356,7 +467,15 @@ def _gt_fluid_extractor_impl(ctx):
         fluid_info_provider = FluidInfo,
     )
 
-    input_files = [dep[ItemInfo].manifest for dep in ctx.attr.inputs]
+    (
+        input_files,
+        input_consumed_counts,
+        leftover_specs,
+        leftover_infos,
+        leftover_output_groups,
+        extra_outputs,
+    ) = _validate_inputs_and_leftovers(ctx, ctx.attr.inputs, ctx.attr.export_leftovers)
+
     action_inputs = list(input_files)
     power_manifest_path = None
     if energy["power_manifest"] != None:
@@ -365,6 +484,8 @@ def _gt_fluid_extractor_impl(ctx):
 
     out = ctx.actions.declare_file(ctx.label.name + ".fluid.json")
     fluid_name = ctx.attr.fluid or ctx.label.name
+    timing = _timing_fields(ctx)
+
     spec = {
         "action": "fluid_extractor",
         "target": str(ctx.label),
@@ -372,6 +493,8 @@ def _gt_fluid_extractor_impl(ctx):
         "amount_mb": ctx.attr.amount_mb,
         "temperature_k": ctx.attr.temperature_k,
         "duration_ticks": ctx.attr.duration_ticks,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
         "machine": {
             "machine_type": machine_info.machine_type,
             "tier": machine_info.tier,
@@ -386,6 +509,8 @@ def _gt_fluid_extractor_impl(ctx):
             "power_source": energy["power_source"],
         },
         "input_manifests": [f.path for f in input_files],
+        "input_consumed_counts": input_consumed_counts,
+        "leftovers": leftover_specs,
         "power_manifest": power_manifest_path,
         "output": out.path,
     }
@@ -393,11 +518,16 @@ def _gt_fluid_extractor_impl(ctx):
         ctx,
         spec = spec,
         inputs = action_inputs,
-        outputs = [out],
+        outputs = [out] + extra_outputs,
         mnemonic = "GTFluidExtractor",
-        progress_message = "Extracting fluid %s (%d mB)" % (fluid_name, ctx.attr.amount_mb),
+        progress_message = "Extracting fluid %s (%d mB, %dt)" % (
+            fluid_name,
+            ctx.attr.amount_mb,
+            ctx.attr.duration_ticks,
+        ),
     )
-    return [
+
+    providers = [
         DefaultInfo(files = depset([out])),
         FluidInfo(
             fluid = fluid_name,
@@ -406,11 +536,16 @@ def _gt_fluid_extractor_impl(ctx):
             manifest = out,
         ),
     ]
+    if leftover_infos:
+        providers.append(LeftoversInfo(leftovers = leftover_infos))
+        providers.append(OutputGroupInfo(**leftover_output_groups))
+    return providers
 
 gt_fluid_extractor = rule(
     implementation = _gt_fluid_extractor_impl,
-    attrs = {
-        "inputs": attr.label_list(providers = [ItemInfo], mandatory = True),
+    attrs = dict({
+        "inputs": attr.label_keyed_string_dict(providers = [ItemInfo], mandatory = True),
+        "export_leftovers": attr.bool(default = False),
         "machine": attr.label(providers = [MachineInfo], mandatory = True),
         "power": attr.label(mandatory = True),
         "fluid": attr.string(default = ""),
@@ -421,7 +556,7 @@ gt_fluid_extractor = rule(
         "steam_mb_per_t": attr.int(default = 0),
         "duration_ticks": attr.int(default = 40),
         "_processor": _PROCESSOR_ATTR,
-    },
+    }, **_TIMING_ATTRS),
 )
 
 # ---------------------------------------------------------------------------
@@ -430,11 +565,20 @@ gt_fluid_extractor = rule(
 
 def _gt_craft_impl(ctx):
     validate_form(ctx.attr.form)
-    input_files = [dep[ItemInfo].manifest for dep in ctx.attr.inputs]
+    (
+        input_files,
+        input_consumed_counts,
+        leftover_specs,
+        leftover_infos,
+        leftover_output_groups,
+        extra_outputs,
+    ) = _validate_inputs_and_leftovers(ctx, ctx.attr.inputs, ctx.attr.export_leftovers)
     fluid_files = [dep[FluidInfo].manifest for dep in ctx.attr.fluids]
 
     out = ctx.actions.declare_file(ctx.label.name + ".gt.json")
     item_name = ctx.attr.item or ctx.label.name
+    timing = _timing_fields(ctx)
+
     spec = {
         "action": "recipe",
         "recipe_type": ctx.attr.recipe_type,
@@ -444,19 +588,28 @@ def _gt_craft_impl(ctx):
         "form": ctx.attr.form,
         "count": ctx.attr.count,
         "duration_ticks": ctx.attr.duration_ticks,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
         "input_manifests": [f.path for f in input_files],
+        "input_consumed_counts": input_consumed_counts,
         "fluid_manifests": [f.path for f in fluid_files],
+        "leftovers": leftover_specs,
         "output": out.path,
     }
     _run_processor(
         ctx,
         spec = spec,
         inputs = input_files + fluid_files,
-        outputs = [out],
+        outputs = [out] + extra_outputs,
         mnemonic = "GTCraft",
-        progress_message = "Crafting %s (%s)" % (item_name, ctx.attr.recipe_type),
+        progress_message = "Crafting %s (%s, %dt)" % (
+            item_name,
+            ctx.attr.recipe_type,
+            ctx.attr.duration_ticks,
+        ),
     )
-    return [
+
+    providers = [
         DefaultInfo(files = depset([out])),
         ItemInfo(
             item = item_name,
@@ -466,11 +619,16 @@ def _gt_craft_impl(ctx):
             manifest = out,
         ),
     ]
+    if leftover_infos:
+        providers.append(LeftoversInfo(leftovers = leftover_infos))
+        providers.append(OutputGroupInfo(**leftover_output_groups))
+    return providers
 
 gt_craft = rule(
     implementation = _gt_craft_impl,
-    attrs = {
-        "inputs": attr.label_list(providers = [ItemInfo], mandatory = True),
+    attrs = dict({
+        "inputs": attr.label_keyed_string_dict(providers = [ItemInfo], mandatory = True),
+        "export_leftovers": attr.bool(default = False),
         "fluids": attr.label_list(providers = [FluidInfo], default = []),
         "item": attr.string(default = ""),
         "material": attr.string(mandatory = True),
@@ -479,11 +637,11 @@ gt_craft = rule(
         "recipe_type": attr.string(default = "crafting"),
         "duration_ticks": attr.int(default = 20),
         "_processor": _PROCESSOR_ATTR,
-    },
+    }, **_TIMING_ATTRS),
 )
 
 # ---------------------------------------------------------------------------
-# gt_recipe (machine recipe with voltage validation, fluids, and byproducts)
+# gt_recipe (machine recipe with voltage validation, fluids, byproducts, leftovers)
 # ---------------------------------------------------------------------------
 
 def _parse_byproduct_spec(name, raw):
@@ -516,7 +674,15 @@ def _gt_recipe_impl(ctx):
         fluid_info_provider = FluidInfo,
     )
 
-    input_files = [dep[ItemInfo].manifest for dep in ctx.attr.inputs]
+    (
+        input_files,
+        input_consumed_counts,
+        leftover_specs,
+        leftover_infos,
+        leftover_output_groups,
+        extra_outputs,
+    ) = _validate_inputs_and_leftovers(ctx, ctx.attr.inputs, ctx.attr.export_leftovers)
+
     fluid_files = [dep[FluidInfo].manifest for dep in ctx.attr.fluids]
     action_inputs = list(input_files) + list(fluid_files)
     power_manifest_path = None
@@ -525,11 +691,11 @@ def _gt_recipe_impl(ctx):
         power_manifest_path = energy["power_manifest"].path
 
     out = ctx.actions.declare_file(ctx.label.name + ".gt.json")
-    outputs = [out]
+    outputs = [out] + extra_outputs
 
     byproducts_spec = []
     byproduct_infos = {}
-    output_groups = {}
+    output_groups = dict(leftover_output_groups)
     for bp_name, raw_spec in ctx.attr.byproducts.items():
         parsed = _parse_byproduct_spec(bp_name, raw_spec)
         bp_file = ctx.actions.declare_file("{}.byproduct.{}.gt.json".format(ctx.label.name, bp_name))
@@ -546,6 +712,8 @@ def _gt_recipe_impl(ctx):
         output_groups[bp_name] = depset([bp_file])
 
     item_name = ctx.attr.item or ctx.label.name
+    timing = _timing_fields(ctx)
+
     spec = {
         "action": "recipe",
         "recipe_type": ctx.attr.required_machine_type or machine_info.machine_type,
@@ -555,6 +723,8 @@ def _gt_recipe_impl(ctx):
         "form": ctx.attr.form,
         "count": ctx.attr.count,
         "duration_ticks": ctx.attr.duration_ticks,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
         "machine": {
             "machine_type": machine_info.machine_type,
             "tier": machine_info.tier,
@@ -569,9 +739,11 @@ def _gt_recipe_impl(ctx):
             "power_source": energy["power_source"],
         },
         "input_manifests": [f.path for f in input_files],
+        "input_consumed_counts": input_consumed_counts,
         "fluid_manifests": [f.path for f in fluid_files],
         "power_manifest": power_manifest_path,
         "byproducts": byproducts_spec,
+        "leftovers": leftover_specs,
         "output": out.path,
     }
     _run_processor(
@@ -580,7 +752,12 @@ def _gt_recipe_impl(ctx):
         inputs = action_inputs,
         outputs = outputs,
         mnemonic = "GTRecipe",
-        progress_message = "Running %s (%s) -> %s" % (machine_info.machine_type, energy["tier"], item_name),
+        progress_message = "Running %s (%s, %dt) -> %s" % (
+            machine_info.machine_type,
+            energy["tier"],
+            ctx.attr.duration_ticks,
+            item_name,
+        ),
     )
 
     providers = [
@@ -595,13 +772,17 @@ def _gt_recipe_impl(ctx):
     ]
     if byproduct_infos:
         providers.append(ByproductsInfo(byproducts = byproduct_infos))
+    if leftover_infos:
+        providers.append(LeftoversInfo(leftovers = leftover_infos))
+    if output_groups:
         providers.append(OutputGroupInfo(**output_groups))
     return providers
 
 gt_recipe = rule(
     implementation = _gt_recipe_impl,
-    attrs = {
-        "inputs": attr.label_list(providers = [ItemInfo], mandatory = True),
+    attrs = dict({
+        "inputs": attr.label_keyed_string_dict(providers = [ItemInfo], mandatory = True),
+        "export_leftovers": attr.bool(default = False),
         "fluids": attr.label_list(providers = [FluidInfo], default = []),
         "machine": attr.label(providers = [MachineInfo], mandatory = True),
         "power": attr.label(mandatory = True),
@@ -616,7 +797,7 @@ gt_recipe = rule(
         "duration_ticks": attr.int(default = 100),
         "byproducts": attr.string_dict(default = {}),
         "_processor": _PROCESSOR_ATTR,
-    },
+    }, **_TIMING_ATTRS),
 )
 
 def gt_macerator(name, **kwargs):
@@ -649,4 +830,80 @@ gt_byproduct = rule(
         "src": attr.label(providers = [ByproductsInfo], mandatory = True),
         "byproduct": attr.string(mandatory = True),
     },
+)
+
+# ---------------------------------------------------------------------------
+# gt_leftover (extracts a named leftover as a first-class ItemInfo target)
+# ---------------------------------------------------------------------------
+
+def _gt_leftover_impl(ctx):
+    lo_map = ctx.attr.src[LeftoversInfo].leftovers
+    item_name = ctx.attr.item
+    if item_name not in lo_map:
+        fail("Leftover '{}' not found on target '{}'. Available leftovers: {}".format(
+            item_name,
+            ctx.attr.src.label,
+            ", ".join(sorted(lo_map.keys())),
+        ))
+    info = lo_map[item_name]
+    return [
+        DefaultInfo(files = depset([info.manifest])),
+        info,
+    ]
+
+gt_leftover = rule(
+    implementation = _gt_leftover_impl,
+    attrs = {
+        "src": attr.label(providers = [LeftoversInfo], mandatory = True),
+        "item": attr.string(mandatory = True),
+    },
+)
+
+# ---------------------------------------------------------------------------
+# gt_trash_can (explicitly voids/disposes of a named leftover)
+# ---------------------------------------------------------------------------
+
+def _gt_trash_can_impl(ctx):
+    lo_map = ctx.attr.src[LeftoversInfo].leftovers
+    item_name = ctx.attr.item
+    if item_name not in lo_map:
+        fail("Leftover '{}' not found on target '{}'. Available leftovers: {}".format(
+            item_name,
+            ctx.attr.src.label,
+            ", ".join(sorted(lo_map.keys())),
+        ))
+    info = lo_map[item_name]
+    out = ctx.actions.declare_file(ctx.label.name + ".disposal.json")
+    timing = _timing_fields(ctx)
+    spec = {
+        "action": "trash_can",
+        "target": str(ctx.label),
+        "item": info.item,
+        "count": info.count,
+        "duration_ticks": 1,
+        "realtime": timing["realtime"],
+        "tps": timing["tps"],
+        "input_manifests": [info.manifest.path],
+        "input_consumed_counts": [info.count],
+        "output": out.path,
+    }
+    _run_processor(
+        ctx,
+        spec = spec,
+        inputs = [info.manifest],
+        outputs = [out],
+        mnemonic = "GTTrashCan",
+        progress_message = "Disposing of leftover %dx %s" % (info.count, info.item),
+    )
+    return [
+        DefaultInfo(files = depset([out])),
+    ]
+
+gt_trash_can = rule(
+    implementation = _gt_trash_can_impl,
+    attrs = dict({
+        "src": attr.label(providers = [LeftoversInfo], mandatory = True),
+        "item": attr.string(mandatory = True),
+        "_processor": _PROCESSOR_ATTR,
+    }, **_TIMING_ATTRS),
 )

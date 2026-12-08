@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Deterministic GregTech Bazel action processor.
 
-Reads input JSON manifests, validates them, and emits deterministic output JSON
-manifests containing item/fluid/power metadata, energy/steam usage, byproducts,
-and full provenance.
+Reads input JSON manifests, validates them, optionally waits for the real
+Minecraft tick duration (duration_ticks / tps), and emits deterministic output
+JSON manifests containing item/fluid/power metadata, energy/steam usage,
+byproducts, leftovers, and full provenance.
 """
 
 import argparse
 import json
 import os
 import sys
+import time
 
 
 def load_manifest(path):
@@ -27,16 +29,32 @@ def write_manifest(path, data):
         f.write("\n")
 
 
-def summarize_input(m):
+def wait_for_ticks(spec):
+    duration = int(spec.get("duration_ticks", 0))
+    realtime = bool(spec.get("realtime", True))
+    tps = int(spec.get("tps", 20))
+    if duration <= 0 or tps <= 0:
+        return 0.0
+    wait_seconds = duration / float(tps)
+    if realtime:
+        time.sleep(wait_seconds)
+    return round(wait_seconds, 4)
+
+
+def summarize_input(m, consumed_count=None):
     kind = m.get("kind")
     if kind == "item":
+        available = m.get("count", 1)
+        consumed = consumed_count if consumed_count is not None else available
         return {
             "kind": "item",
             "target": m.get("target"),
             "item": m.get("item"),
             "material": m.get("material"),
             "form": m.get("form"),
-            "count": m.get("count"),
+            "available_count": available,
+            "consumed_count": consumed,
+            "leftover_count": available - consumed,
         }
     if kind == "fluid":
         return {
@@ -70,6 +88,30 @@ def collect_provenance(manifests):
     return sorted(seen)
 
 
+def emit_leftovers(spec, recipe_info, provenance):
+    leftover_summaries = []
+    for lo in spec.get("leftovers", []):
+        leftover_summaries.append({
+            "item": lo["item"],
+            "material": lo["material"],
+            "form": lo["form"],
+            "count": lo["count"],
+        })
+        lo_manifest = {
+            "kind": "item",
+            "target": f"{spec['target']}[leftover:{lo['item']}]",
+            "item": lo["item"],
+            "material": lo["material"],
+            "form": lo["form"],
+            "count": lo["count"],
+            "leftover_of": spec["target"],
+            "recipe": recipe_info,
+            "provenance": provenance,
+        }
+        write_manifest(lo["output"], lo_manifest)
+    return leftover_summaries
+
+
 def main():
     parser = argparse.ArgumentParser(description="GregTech Bazel action processor")
     parser.add_argument("--spec", required=True, help="Path to JSON action spec")
@@ -79,7 +121,9 @@ def main():
         spec = json.load(f)
 
     action = spec["action"]
-    input_manifests = [load_manifest(p) for p in spec.get("input_manifests", [])]
+    input_paths = spec.get("input_manifests", [])
+    input_consumed = spec.get("input_consumed_counts", [None] * len(input_paths))
+    input_manifests = [load_manifest(p) for p in input_paths]
     fluid_manifests = [load_manifest(p) for p in spec.get("fluid_manifests", [])]
     power_manifest = load_manifest(spec["power_manifest"]) if spec.get("power_manifest") else None
 
@@ -88,7 +132,9 @@ def main():
         all_inputs.append(power_manifest)
 
     provenance = collect_provenance(all_inputs)
-    input_summaries = [summarize_input(m) for m in input_manifests]
+    input_summaries = [
+        summarize_input(m, c) for m, c in zip(input_manifests, input_consumed)
+    ]
     fluid_summaries = [summarize_input(m) for m in fluid_manifests]
 
     if action == "raw_item":
@@ -118,10 +164,25 @@ def main():
         write_manifest(spec["output"], out)
         return 0
 
+    if action == "trash_can":
+        wait_seconds = wait_for_ticks(spec)
+        out = {
+            "kind": "disposal",
+            "target": spec["target"],
+            "disposed_item": spec["item"],
+            "disposed_count": spec["count"],
+            "wait_seconds": wait_seconds,
+            "inputs": input_summaries,
+            "provenance": provenance,
+        }
+        write_manifest(spec["output"], out)
+        return 0
+
     if action == "boiler":
         water_ok = any(m.get("kind") == "fluid" and m.get("fluid") == "water" for m in fluid_manifests)
         if not water_ok:
             raise ValueError("Boiler requires a 'water' fluid input manifest.")
+        wait_seconds = wait_for_ticks(spec)
         out = {
             "kind": "fluid",
             "target": spec["target"],
@@ -132,6 +193,8 @@ def main():
                 "type": "boiler",
                 "boiler_tier": spec["tier"],
                 "steam_mb_per_t": spec["steam_mb_per_t"],
+                "duration_ticks": spec.get("duration_ticks", 0),
+                "wait_seconds": wait_seconds,
                 "inputs": input_summaries,
                 "fluids": fluid_summaries,
             },
@@ -144,6 +207,7 @@ def main():
         steam_ok = any(m.get("kind") == "fluid" and m.get("fluid") == "steam" for m in fluid_manifests)
         if not steam_ok:
             raise ValueError("Steam turbine requires a 'steam' fluid input manifest.")
+        wait_seconds = wait_for_ticks(spec)
         out = {
             "kind": "power",
             "target": spec["target"],
@@ -154,6 +218,8 @@ def main():
             "source": spec["source"],
             "recipe": {
                 "type": "steam_turbine",
+                "duration_ticks": spec.get("duration_ticks", 0),
+                "wait_seconds": wait_seconds,
                 "fluids": fluid_summaries,
             },
             "provenance": provenance,
@@ -162,35 +228,41 @@ def main():
         return 0
 
     if action == "fluid_extractor":
+        wait_seconds = wait_for_ticks(spec)
         energy = spec["energy"]
         duration = spec["duration_ticks"]
+        recipe_info = {
+            "type": "fluid_extractor",
+            "machine": spec["machine"],
+            "duration_ticks": duration,
+            "wait_seconds": wait_seconds,
+            "energy": {
+                "power_kind": energy["power_kind"],
+                "tier": energy["tier"],
+                "eut": energy["eut"],
+                "total_eu": energy["eut"] * duration,
+                "steam_mb_per_t": energy["steam_mb_per_t"],
+                "total_steam_mb": energy["steam_mb_per_t"] * duration,
+                "power_source": energy["power_source"],
+            },
+            "inputs": input_summaries,
+        }
+        leftover_summaries = emit_leftovers(spec, recipe_info, provenance)
         out = {
             "kind": "fluid",
             "target": spec["target"],
             "fluid": spec["fluid"],
             "amount_mb": spec["amount_mb"],
             "temperature_k": spec["temperature_k"],
-            "recipe": {
-                "type": "fluid_extractor",
-                "machine": spec["machine"],
-                "duration_ticks": duration,
-                "energy": {
-                    "power_kind": energy["power_kind"],
-                    "tier": energy["tier"],
-                    "eut": energy["eut"],
-                    "total_eu": energy["eut"] * duration,
-                    "steam_mb_per_t": energy["steam_mb_per_t"],
-                    "total_steam_mb": energy["steam_mb_per_t"] * duration,
-                    "power_source": energy["power_source"],
-                },
-                "inputs": input_summaries,
-            },
+            "recipe": recipe_info,
+            "leftovers": leftover_summaries,
             "provenance": provenance,
         }
         write_manifest(spec["output"], out)
         return 0
 
     if action == "machine":
+        wait_seconds = wait_for_ticks(spec)
         out = {
             "kind": "item",
             "target": spec["target"],
@@ -201,6 +273,8 @@ def main():
             "machine": spec["machine"],
             "recipe": {
                 "type": "machine_crafting",
+                "duration_ticks": spec.get("duration_ticks", 0),
+                "wait_seconds": wait_seconds,
                 "inputs": input_summaries,
             },
             "provenance": provenance,
@@ -209,12 +283,14 @@ def main():
         return 0
 
     if action == "recipe":
+        wait_seconds = wait_for_ticks(spec)
         energy = spec.get("energy")
         duration = spec["duration_ticks"]
         recipe_info = {
             "type": spec["recipe_type"],
             "machine": spec.get("machine"),
             "duration_ticks": duration,
+            "wait_seconds": wait_seconds,
             "inputs": input_summaries,
             "fluids": fluid_summaries,
         }
@@ -255,6 +331,8 @@ def main():
             }
             write_manifest(bp["output"], bp_manifest)
 
+        leftover_summaries = emit_leftovers(spec, recipe_info, provenance)
+
         out = {
             "kind": "item",
             "target": spec["target"],
@@ -264,6 +342,7 @@ def main():
             "count": spec["count"],
             "recipe": recipe_info,
             "byproducts": byproduct_summaries,
+            "leftovers": leftover_summaries,
             "provenance": provenance,
         }
         write_manifest(spec["output"], out)

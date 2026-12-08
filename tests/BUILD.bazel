@@ -1,8 +1,8 @@
-load("//gregtech:rules.bzl", "gt_power_source", "gt_recipe")
+load("//gregtech:rules.bzl", "gt_craft", "gt_power_source", "gt_recipe")
 load("//gregtech:testing.bzl", "gt_analysis_failure_test", "gt_python_test")
 
 # ---------------------------------------------------------------------------
-# End-to-end manifest, byproduct, and fluid flow tests
+# End-to-end manifest, byproduct, fluid flow, timing, and leftover tests
 # ---------------------------------------------------------------------------
 
 gt_python_test(
@@ -12,6 +12,8 @@ gt_python_test(
         "crushed_copper": "//steam:crushed_copper",
         "copper_gold_byproduct": "//steam:copper_gold_byproduct",
         "redstone_cinnabar_byproduct": "//steam:redstone_cinnabar_byproduct",
+        "leftover_copper": "//steam:leftover_copper_from_red_alloy",
+        "dispose_glass": "//steam:dispose_excess_glass",
         "water": "//raw:water",
         "steam": "//steam:small_coal_boiler",
         "turbine": "//lv:steam_turbine_lv",
@@ -21,12 +23,13 @@ gt_python_test(
     output_group_manifests = {
         "crushed_copper_gold_og:gold_dust": "//steam:crushed_copper",
         "crushed_copper_cobalt_og:cobalt_dust": "//steam:crushed_copper",
+        "red_alloy_copper_leftover_og:leftover_copper_ingot_processed": "//steam:red_alloy_ingot",
     },
     src = "test_manifests.py",
 )
 
 # ---------------------------------------------------------------------------
-# Negative tests: Voltage explosions, under-voltage, and power kind mismatch
+# Negative tests: Voltage explosions, under-voltage, power kind, leftovers
 # ---------------------------------------------------------------------------
 
 gt_power_source(
@@ -45,7 +48,7 @@ gt_recipe(
     name = "boom_mv_into_lv_wiremill",
     eut = 16,
     form = "wire",
-    inputs = ["//steam:copper_ingot_processed"],
+    inputs = {"//steam:copper_ingot_processed": "2"},
     machine = "//lv:lv_wiremill",
     material = "copper",
     min_tier = "LV",
@@ -63,7 +66,7 @@ gt_analysis_failure_test(
 gt_recipe(
     name = "boom_lv_into_steam_macerator",
     form = "crushed",
-    inputs = ["//raw:copper_ore"],
+    inputs = {"//raw:copper_ore": "1"},
     machine = "//steam:steam_macerator",
     material = "copper",
     min_tier = "STEAM",
@@ -82,7 +85,7 @@ gt_recipe(
     name = "fail_ulv_for_lv_recipe",
     eut = 16,
     form = "wire",
-    inputs = ["//steam:copper_ingot_processed"],
+    inputs = {"//steam:copper_ingot_processed": "2"},
     machine = "//lv:lv_wiremill",
     material = "copper",
     min_tier = "LV",
@@ -101,7 +104,7 @@ gt_recipe(
     name = "fail_steam_into_lv_wiremill",
     eut = 16,
     form = "wire",
-    inputs = ["//steam:copper_ingot_processed"],
+    inputs = {"//steam:copper_ingot_processed": "2"},
     machine = "//lv:lv_wiremill",
     material = "copper",
     min_tier = "LV",
@@ -114,4 +117,34 @@ gt_analysis_failure_test(
     name = "power_kind_mismatch_steam_into_lv_test",
     expected_error = "Power kind mismatch",
     target_under_test = ":fail_steam_into_lv_wiremill",
+)
+
+# Consumes 1 of 4 wood_planks without export_leftovers = True -> must fail!
+gt_craft(
+    name = "fail_unhandled_leftover",
+    form = "component",
+    inputs = {"//raw:wood_planks": "1"},
+    material = "wood",
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "unhandled_leftover_test",
+    expected_error = "Unhandled leftover",
+    target_under_test = ":fail_unhandled_leftover",
+)
+
+# Requests 10 iron_ore when //raw:iron_ore only provides 1 -> must fail!
+gt_craft(
+    name = "fail_insufficient_input",
+    form = "ingot",
+    inputs = {"//raw:iron_ore": "10"},
+    material = "iron",
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "insufficient_input_test",
+    expected_error = "Insufficient input",
+    target_under_test = ":fail_insufficient_input",
 )
