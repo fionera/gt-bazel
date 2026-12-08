@@ -7,7 +7,10 @@ load(
     "gt_macerator",
     "gt_machine",
     "gt_recipe",
+    "gt_machine_array",
+    "gt_parallel_recipe",
     "gt_trash_can",
+    "gt_unique_raw_batch",
 )
 
 package(default_visibility = ["//visibility:public"])
@@ -309,4 +312,47 @@ gt_craft(
     },
     material = "wood",
     recipe_type = "crafting",
+)
+
+# ---------------------------------------------------------------------------
+# Parallel load-balanced machine bank (2x Steam Forge Hammers, 4 unique plates)
+# ---------------------------------------------------------------------------
+
+
+gt_machine_array(
+    name = "steam_forge_hammer_bank",
+    components = [":bronze_plate"],
+    count = 2,
+    machine_type = "forge_hammer",
+    material = "bronze",
+    tier = "STEAM",
+)
+
+gt_unique_raw_batch(
+    name = "bulk_iron_ingots",
+    count = 4,
+    form = "ingot",
+    material = "iron",
+)
+
+gt_parallel_recipe(
+    name = "bulk_iron_plates",
+    count = 4,
+    duration_ticks = 20,
+    form = "plate",
+    inputs_per_item = [
+        {":bulk_iron_ingots_0": "1"},
+        {":bulk_iron_ingots_1": "1"},
+        {":bulk_iron_ingots_2": "1"},
+        {":bulk_iron_ingots_3": "1"},
+    ],
+    machines = [
+        ":steam_forge_hammer_bank_0",
+        ":steam_forge_hammer_bank_1",
+    ],
+    material = "iron",
+    min_tier = "STEAM",
+    power = ":small_coal_boiler",
+    required_machine_type = "forge_hammer",
+    steam_mb_per_t = 64,
 )

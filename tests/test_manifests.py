@@ -127,6 +127,27 @@ def test_fluid_flows(m):
     assert any(f["fluid"] == "molten_rubber" for f in cable["recipe"]["fluids"]), cable
 
 
+
+
+def test_unique_items_and_parallel_load_balancing(m):
+    bundle = m["bulk_plates"]
+    assert bundle["count"] == 4, bundle
+    assert len(set(bundle["item_ids"])) == 4, bundle
+
+    p0, p1, p2, p3 = m["bulk_plate_0"], m["bulk_plate_1"], m["bulk_plate_2"], m["bulk_plate_3"]
+    # Round-robin across 2 physical machines
+    assert p0["recipe"]["machine"]["target"].endswith(":steam_forge_hammer_bank_0"), p0
+    assert p1["recipe"]["machine"]["target"].endswith(":steam_forge_hammer_bank_1"), p1
+    assert p2["recipe"]["machine"]["target"].endswith(":steam_forge_hammer_bank_0"), p2
+    assert p3["recipe"]["machine"]["target"].endswith(":steam_forge_hammer_bank_1"), p3
+
+    # Per-machine serialization: 0 and 1 run in parallel; 2 waits for 0; 3 waits for 1
+    assert p0["recipe"]["serialized_after"] is None, p0
+    assert p1["recipe"]["serialized_after"] is None, p1
+    assert p2["recipe"]["serialized_after"].endswith(":bulk_iron_plates_0"), p2
+    assert p3["recipe"]["serialized_after"].endswith(":bulk_iron_plates_1"), p3
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", action="append", default=[])
@@ -137,6 +158,7 @@ def main():
     test_byproducts(manifests)
     test_leftovers(manifests)
     test_fluid_flows(manifests)
+    test_unique_items_and_parallel_load_balancing(manifests)
     print("All GregTech manifest, timing, byproduct, leftover, and fluid flow tests passed!")
     return 0
 

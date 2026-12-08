@@ -1,4 +1,4 @@
-load("//gregtech:rules.bzl", "gt_craft", "gt_power_source", "gt_recipe")
+load("//gregtech:rules.bzl", "gt_bundle", "gt_craft", "gt_power_source", "gt_recipe")
 load("//gregtech:testing.bzl", "gt_analysis_failure_test", "gt_python_test")
 
 # ---------------------------------------------------------------------------
@@ -19,6 +19,11 @@ gt_python_test(
         "turbine": "//lv:steam_turbine_lv",
         "molten_rubber": "//lv:molten_rubber",
         "insulated_copper_cable": "//lv:insulated_copper_cable",
+        "bulk_plates": "//steam:bulk_iron_plates",
+        "bulk_plate_0": "//steam:bulk_iron_plates_0",
+        "bulk_plate_1": "//steam:bulk_iron_plates_1",
+        "bulk_plate_2": "//steam:bulk_iron_plates_2",
+        "bulk_plate_3": "//steam:bulk_iron_plates_3",
     },
     output_group_manifests = {
         "crushed_copper_gold_og:gold_dust": "//steam:crushed_copper",
@@ -147,4 +152,26 @@ gt_analysis_failure_test(
     name = "insufficient_input_test",
     expected_error = "Insufficient input",
     target_under_test = ":fail_insufficient_input",
+)
+
+# Attempting to duplicate/reuse the same cached iron_ingot twice in a bundle -> must fail!
+
+alias(
+    name = "iron_ingot_alias",
+    actual = "//steam:iron_ingot",
+)
+
+gt_bundle(
+    name = "fail_duplicate_item_bundle",
+    items = [
+        "//steam:iron_ingot",
+        ":iron_ingot_alias",
+    ],
+    tags = ["manual"],
+)
+
+gt_analysis_failure_test(
+    name = "duplicate_item_bundle_test",
+    expected_error = "Duplicate physical item_id",
+    target_under_test = ":fail_duplicate_item_bundle",
 )

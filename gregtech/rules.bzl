@@ -1,4 +1,4 @@
-"""Starlark rules for GregTech in Bazel (Steam Age -> LV Electronic Circuit)."""
+"""Starlark rules and parallel load-balancing macros for GregTech in Bazel."""
 
 load(
     "//gregtech:providers.bzl",
@@ -7,6 +7,7 @@ load(
     "ItemInfo",
     "LeftoversInfo",
     "MachineInfo",
+    "MachinePoolInfo",
     "PowerInfo",
 )
 load("//gregtech:settings.bzl", "RealtimeInfo", "TpsInfo")
@@ -36,6 +37,10 @@ def _timing_fields(ctx):
         "tps": ctx.attr._tps[TpsInfo].value,
     }
 
+def _make_item_ids(label, count, suffix = ""):
+    base = str(label) + (":" + suffix if suffix else "")
+    return ["{}#{}".format(base, i) for i in range(count)]
+
 def _run_processor(ctx, spec, inputs, outputs, mnemonic, progress_message):
     spec_file = ctx.actions.declare_file(ctx.label.name + ".spec.json")
     ctx.actions.write(
@@ -52,17 +57,14 @@ def _run_processor(ctx, spec, inputs, outputs, mnemonic, progress_message):
     )
 
 def _validate_inputs_and_leftovers(ctx, inputs_dict, export_leftovers):
-    """Validates exact item consumption counts and enforces leftover handling.
-
-    Returns:
-        (input_files, input_consumed_counts, leftover_specs, leftover_infos, leftover_output_groups, extra_outputs)
-    """
+    """Validates exact item consumption counts, unique item_ids, and leftover handling."""
     input_files = []
     input_consumed_counts = []
     leftover_specs = []
     leftover_infos = {}
     leftover_output_groups = {}
     extra_outputs = []
+    seen_ids = {}
 
     for dep, need_str in inputs_dict.items():
         need = int(need_str)
@@ -81,6 +83,16 @@ def _validate_inputs_and_leftovers(ctx, inputs_dict, export_leftovers):
                 dep.label,
                 info.count,
             ))
+
+        # Check physical item_id uniqueness across all consumed items
+        for item_id in info.item_ids[:need]:
+            if item_id in seen_ids:
+                fail("Duplicate physical item_id '{}' in recipe '{}'! Each item must be uniquely crafted.".format(
+                    item_id,
+                    ctx.label,
+                ))
+            seen_ids[item_id] = True
+
         input_files.append(info.manifest)
         input_consumed_counts.append(need)
 
@@ -100,11 +112,13 @@ def _validate_inputs_and_leftovers(ctx, inputs_dict, export_leftovers):
                 )
             lo_file = ctx.actions.declare_file("{}.leftover.{}.gt.json".format(ctx.label.name, info.item))
             extra_outputs.append(lo_file)
+            lo_ids = info.item_ids[need:]
             leftover_specs.append({
                 "item": info.item,
                 "material": info.material,
                 "form": info.form,
                 "count": leftover,
+                "item_ids": lo_ids,
                 "output": lo_file.path,
             })
             leftover_infos[info.item] = ItemInfo(
@@ -112,6 +126,7 @@ def _validate_inputs_and_leftovers(ctx, inputs_dict, export_leftovers):
                 material = info.material,
                 form = info.form,
                 count = leftover,
+                item_ids = lo_ids,
                 manifest = lo_file,
             )
             leftover_output_groups["leftover_" + info.item] = depset([lo_file])
@@ -133,6 +148,7 @@ def _gt_raw_item_impl(ctx):
     validate_form(ctx.attr.form)
     out = ctx.actions.declare_file(ctx.label.name + ".gt.json")
     item_name = ctx.attr.item or ctx.label.name
+    item_ids = _make_item_ids(ctx.label, ctx.attr.count)
     spec = {
         "action": "raw_item",
         "target": str(ctx.label),
@@ -140,6 +156,7 @@ def _gt_raw_item_impl(ctx):
         "material": ctx.attr.material,
         "form": ctx.attr.form,
         "count": ctx.attr.count,
+        "item_ids": item_ids,
         "output": out.path,
     }
     _run_processor(
@@ -157,6 +174,7 @@ def _gt_raw_item_impl(ctx):
             material = ctx.attr.material,
             form = ctx.attr.form,
             count = ctx.attr.count,
+            item_ids = item_ids,
             manifest = out,
         ),
     ]
@@ -168,6 +186,81 @@ gt_raw_item = rule(
         "material": attr.string(mandatory = True),
         "form": attr.string(mandatory = True),
         "count": attr.int(default = 1),
+        "_processor": _PROCESSOR_ATTR,
+    },
+)
+
+# ---------------------------------------------------------------------------
+# gt_bundle (combines unique ItemInfo targets into a single stack, rejecting duplicates)
+# ---------------------------------------------------------------------------
+
+def _gt_bundle_impl(ctx):
+    if not ctx.attr.items:
+        fail("gt_bundle '{}' requires at least one item.".format(ctx.label))
+
+    first = ctx.attr.items[0][ItemInfo]
+    item_name = ctx.attr.item or first.item
+    material = first.material
+    form = first.form
+
+    all_ids = []
+    seen = {}
+    input_files = []
+    for dep in ctx.attr.items:
+        info = dep[ItemInfo]
+        if info.material != material or info.form != form:
+            fail("gt_bundle '{}' cannot mix different materials/forms: ({}, {}) vs ({}, {}).".format(
+                ctx.label,
+                material,
+                form,
+                info.material,
+                info.form,
+            ))
+        for item_id in info.item_ids:
+            if item_id in seen:
+                fail("Duplicate physical item_id '{}' in gt_bundle '{}'! Cannot duplicate cached items.".format(
+                    item_id,
+                    ctx.label,
+                ))
+            seen[item_id] = True
+            all_ids.append(item_id)
+        input_files.append(info.manifest)
+
+    out = ctx.actions.declare_file(ctx.label.name + ".bundle.gt.json")
+    spec = {
+        "action": "bundle",
+        "target": str(ctx.label),
+        "item": item_name,
+        "material": material,
+        "form": form,
+        "input_manifests": [f.path for f in input_files],
+        "output": out.path,
+    }
+    _run_processor(
+        ctx,
+        spec = spec,
+        inputs = input_files,
+        outputs = [out],
+        mnemonic = "GTBundle",
+        progress_message = "Bundling %d unique %s items" % (len(all_ids), item_name),
+    )
+    return [
+        DefaultInfo(files = depset([out])),
+        ItemInfo(
+            item = item_name,
+            material = material,
+            form = form,
+            count = len(all_ids),
+            item_ids = all_ids,
+            manifest = out,
+        ),
+    ]
+
+gt_bundle = rule(
+    implementation = _gt_bundle_impl,
+    attrs = {
+        "items": attr.label_list(providers = [ItemInfo], mandatory = True),
+        "item": attr.string(default = ""),
         "_processor": _PROCESSOR_ATTR,
     },
 )
@@ -216,7 +309,7 @@ gt_fluid_source = rule(
 )
 
 # ---------------------------------------------------------------------------
-# gt_power_source (standalone EU/Steam power provider, useful for tests/buses)
+# gt_power_source
 # ---------------------------------------------------------------------------
 
 def _gt_power_source_impl(ctx):
@@ -244,7 +337,7 @@ gt_power_source = rule(
 )
 
 # ---------------------------------------------------------------------------
-# gt_machine
+# gt_machine & gt_machine_pool
 # ---------------------------------------------------------------------------
 
 def _gt_machine_impl(ctx):
@@ -255,12 +348,14 @@ def _gt_machine_impl(ctx):
 
     input_files = [dep[ItemInfo].manifest for dep in ctx.attr.components]
     timing = _timing_fields(ctx)
+    item_ids = _make_item_ids(ctx.label, 1)
 
     spec = {
         "action": "machine",
         "target": str(ctx.label),
         "item": ctx.label.name,
         "material": ctx.attr.material,
+        "item_ids": item_ids,
         "duration_ticks": ctx.attr.duration_ticks,
         "realtime": timing["realtime"],
         "tps": timing["tps"],
@@ -288,6 +383,7 @@ def _gt_machine_impl(ctx):
             material = ctx.attr.material,
             form = "machine",
             count = 1,
+            item_ids = item_ids,
             manifest = out,
         ),
         MachineInfo(
@@ -310,8 +406,92 @@ gt_machine = rule(
     }, **_TIMING_ATTRS),
 )
 
+def _gt_machine_pool_impl(ctx):
+    if not ctx.attr.machines:
+        fail("gt_machine_pool '{}' requires at least one machine.".format(ctx.label))
+    first = ctx.attr.machines[0][MachineInfo]
+    machine_labels = []
+    input_files = []
+    seen = {}
+    for dep in ctx.attr.machines:
+        lbl = str(dep.label)
+        if lbl in seen:
+            fail("gt_machine_pool '{}' cannot contain the same physical machine twice: {}.".format(ctx.label, lbl))
+        seen[lbl] = True
+        mi = dep[MachineInfo]
+        if mi.machine_type != first.machine_type or mi.tier != first.tier:
+            fail("gt_machine_pool '{}' requires all machines to have matching type and tier.".format(ctx.label))
+        machine_labels.append(lbl)
+        input_files.append(dep[ItemInfo].manifest)
+
+    out = ctx.actions.declare_file(ctx.label.name + ".pool.json")
+    spec = {
+        "action": "machine_pool",
+        "target": str(ctx.label),
+        "machine_type": first.machine_type,
+        "tier": first.tier,
+        "max_voltage_eu": first.max_voltage_eu,
+        "power_kind": first.power_kind,
+        "size": len(machine_labels),
+        "machines": machine_labels,
+        "input_manifests": [f.path for f in input_files],
+        "output": out.path,
+    }
+    _run_processor(
+        ctx,
+        spec = spec,
+        inputs = input_files,
+        outputs = [out],
+        mnemonic = "GTMachinePool",
+        progress_message = "Configuring %dx %s %s pool (%s)" % (
+            len(machine_labels),
+            first.tier,
+            first.machine_type,
+            ctx.label.name,
+        ),
+    )
+    return [
+        DefaultInfo(files = depset([out])),
+        MachinePoolInfo(
+            machine_type = first.machine_type,
+            tier = first.tier,
+            max_voltage_eu = first.max_voltage_eu,
+            power_kind = first.power_kind,
+            size = len(machine_labels),
+            machines = machine_labels,
+        ),
+    ]
+
+gt_machine_pool = rule(
+    implementation = _gt_machine_pool_impl,
+    attrs = {
+        "machines": attr.label_list(providers = [MachineInfo, ItemInfo], mandatory = True),
+        "_processor": _PROCESSOR_ATTR,
+    },
+)
+
+def gt_machine_array(name, count, machine_type, tier, material = "bronze", components = [], visibility = None):
+    """Creates `count` physical machines (`{name}_0`..`{name}_{count-1}`) and a `gt_machine_pool` named `{name}`."""
+    machine_names = []
+    for i in range(count):
+        m_name = "{}_{}".format(name, i)
+        gt_machine(
+            name = m_name,
+            machine_type = machine_type,
+            tier = tier,
+            material = material,
+            components = components,
+            visibility = visibility,
+        )
+        machine_names.append(":" + m_name)
+    gt_machine_pool(
+        name = name,
+        machines = machine_names,
+        visibility = visibility,
+    )
+
 # ---------------------------------------------------------------------------
-# gt_boiler (fuel + water -> steam FluidInfo + STEAM PowerInfo)
+# gt_boiler & gt_steam_turbine
 # ---------------------------------------------------------------------------
 
 def _gt_boiler_impl(ctx):
@@ -384,10 +564,6 @@ gt_boiler = rule(
     }, **_TIMING_ATTRS),
 )
 
-# ---------------------------------------------------------------------------
-# gt_steam_turbine (steam FluidInfo -> LV PowerInfo)
-# ---------------------------------------------------------------------------
-
 def _gt_steam_turbine_impl(ctx):
     validate_tier(ctx.attr.tier)
     if ctx.attr.tier == "STEAM":
@@ -451,7 +627,7 @@ gt_steam_turbine = rule(
 )
 
 # ---------------------------------------------------------------------------
-# gt_fluid_extractor (item -> FluidInfo using machine + power)
+# gt_fluid_extractor
 # ---------------------------------------------------------------------------
 
 def _gt_fluid_extractor_impl(ctx):
@@ -575,8 +751,16 @@ def _gt_craft_impl(ctx):
     ) = _validate_inputs_and_leftovers(ctx, ctx.attr.inputs, ctx.attr.export_leftovers)
     fluid_files = [dep[FluidInfo].manifest for dep in ctx.attr.fluids]
 
+    action_inputs = list(input_files) + list(fluid_files)
+    prev_manifest_path = None
+    if ctx.attr.prev_on_machine != None:
+        prev_file = ctx.attr.prev_on_machine[ItemInfo].manifest
+        action_inputs.append(prev_file)
+        prev_manifest_path = prev_file.path
+
     out = ctx.actions.declare_file(ctx.label.name + ".gt.json")
     item_name = ctx.attr.item or ctx.label.name
+    item_ids = _make_item_ids(ctx.label, ctx.attr.count)
     timing = _timing_fields(ctx)
 
     spec = {
@@ -587,19 +771,21 @@ def _gt_craft_impl(ctx):
         "material": ctx.attr.material,
         "form": ctx.attr.form,
         "count": ctx.attr.count,
+        "item_ids": item_ids,
         "duration_ticks": ctx.attr.duration_ticks,
         "realtime": timing["realtime"],
         "tps": timing["tps"],
         "input_manifests": [f.path for f in input_files],
         "input_consumed_counts": input_consumed_counts,
         "fluid_manifests": [f.path for f in fluid_files],
+        "prev_on_machine_manifest": prev_manifest_path,
         "leftovers": leftover_specs,
         "output": out.path,
     }
     _run_processor(
         ctx,
         spec = spec,
-        inputs = input_files + fluid_files,
+        inputs = action_inputs,
         outputs = [out] + extra_outputs,
         mnemonic = "GTCraft",
         progress_message = "Crafting %s (%s, %dt)" % (
@@ -616,6 +802,7 @@ def _gt_craft_impl(ctx):
             material = ctx.attr.material,
             form = ctx.attr.form,
             count = ctx.attr.count,
+            item_ids = item_ids,
             manifest = out,
         ),
     ]
@@ -630,6 +817,7 @@ gt_craft = rule(
         "inputs": attr.label_keyed_string_dict(providers = [ItemInfo], mandatory = True),
         "export_leftovers": attr.bool(default = False),
         "fluids": attr.label_list(providers = [FluidInfo], default = []),
+        "prev_on_machine": attr.label(providers = [ItemInfo], default = None),
         "item": attr.string(default = ""),
         "material": attr.string(mandatory = True),
         "form": attr.string(mandatory = True),
@@ -690,6 +878,12 @@ def _gt_recipe_impl(ctx):
         action_inputs.append(energy["power_manifest"])
         power_manifest_path = energy["power_manifest"].path
 
+    prev_manifest_path = None
+    if ctx.attr.prev_on_machine != None:
+        prev_file = ctx.attr.prev_on_machine[ItemInfo].manifest
+        action_inputs.append(prev_file)
+        prev_manifest_path = prev_file.path
+
     out = ctx.actions.declare_file(ctx.label.name + ".gt.json")
     outputs = [out] + extra_outputs
 
@@ -700,18 +894,22 @@ def _gt_recipe_impl(ctx):
         parsed = _parse_byproduct_spec(bp_name, raw_spec)
         bp_file = ctx.actions.declare_file("{}.byproduct.{}.gt.json".format(ctx.label.name, bp_name))
         outputs.append(bp_file)
+        bp_ids = _make_item_ids(ctx.label, parsed["count"], suffix = "byproduct:" + bp_name)
         parsed["output"] = bp_file.path
+        parsed["item_ids"] = bp_ids
         byproducts_spec.append(parsed)
         byproduct_infos[bp_name] = ItemInfo(
             item = parsed["item"],
             material = parsed["material"],
             form = parsed["form"],
             count = parsed["count"],
+            item_ids = bp_ids,
             manifest = bp_file,
         )
         output_groups[bp_name] = depset([bp_file])
 
     item_name = ctx.attr.item or ctx.label.name
+    item_ids = _make_item_ids(ctx.label, ctx.attr.count)
     timing = _timing_fields(ctx)
 
     spec = {
@@ -722,10 +920,12 @@ def _gt_recipe_impl(ctx):
         "material": ctx.attr.material,
         "form": ctx.attr.form,
         "count": ctx.attr.count,
+        "item_ids": item_ids,
         "duration_ticks": ctx.attr.duration_ticks,
         "realtime": timing["realtime"],
         "tps": timing["tps"],
         "machine": {
+            "target": str(ctx.attr.machine.label),
             "machine_type": machine_info.machine_type,
             "tier": machine_info.tier,
             "max_voltage_eu": machine_info.max_voltage_eu,
@@ -742,6 +942,7 @@ def _gt_recipe_impl(ctx):
         "input_consumed_counts": input_consumed_counts,
         "fluid_manifests": [f.path for f in fluid_files],
         "power_manifest": power_manifest_path,
+        "prev_on_machine_manifest": prev_manifest_path,
         "byproducts": byproducts_spec,
         "leftovers": leftover_specs,
         "output": out.path,
@@ -752,8 +953,9 @@ def _gt_recipe_impl(ctx):
         inputs = action_inputs,
         outputs = outputs,
         mnemonic = "GTRecipe",
-        progress_message = "Running %s (%s, %dt) -> %s" % (
+        progress_message = "Running %s [%s] (%s, %dt) -> %s" % (
             machine_info.machine_type,
+            ctx.attr.machine.label.name,
             energy["tier"],
             ctx.attr.duration_ticks,
             item_name,
@@ -767,6 +969,7 @@ def _gt_recipe_impl(ctx):
             material = ctx.attr.material,
             form = ctx.attr.form,
             count = ctx.attr.count,
+            item_ids = item_ids,
             manifest = out,
         ),
     ]
@@ -786,6 +989,7 @@ gt_recipe = rule(
         "fluids": attr.label_list(providers = [FluidInfo], default = []),
         "machine": attr.label(providers = [MachineInfo], mandatory = True),
         "power": attr.label(mandatory = True),
+        "prev_on_machine": attr.label(providers = [ItemInfo], default = None),
         "required_machine_type": attr.string(default = ""),
         "item": attr.string(default = ""),
         "material": attr.string(mandatory = True),
@@ -806,7 +1010,97 @@ def gt_macerator(name, **kwargs):
     gt_recipe(name = name, **kwargs)
 
 # ---------------------------------------------------------------------------
-# gt_byproduct (extracts a named byproduct as a first-class ItemInfo target)
+# Parallel load-balanced batch macros (unique per-item actions across N machines)
+# ---------------------------------------------------------------------------
+
+def gt_unique_raw_batch(name, count, material, form, item = "", visibility = None):
+    """Creates `count` unique 1-item raw targets (`{name}_0`..`{name}_{count-1}`) and bundles them."""
+    item_name = item or name
+    targets = []
+    for i in range(count):
+        t = "{}_{}".format(name, i)
+        gt_raw_item(
+            name = t,
+            item = item_name,
+            material = material,
+            form = form,
+            count = 1,
+            visibility = visibility,
+        )
+        targets.append(":" + t)
+    gt_bundle(
+        name = name,
+        item = item_name,
+        items = targets,
+        visibility = visibility,
+    )
+
+def gt_parallel_recipe(
+        name,
+        count,
+        machines,
+        inputs_per_item,
+        power,
+        material,
+        form,
+        required_machine_type = "",
+        item = "",
+        min_tier = "STEAM",
+        eut = 0,
+        steam_mb_per_t = 0,
+        duration_ticks = 100,
+        visibility = None):
+    """Schedules `count` unique item recipes round-robin across `machines`.
+
+    Each item gets its own unique Bazel action and item_id (no caching/duplication).
+    Jobs assigned to the same physical machine are serialized via `prev_on_machine`,
+    while jobs assigned to different machines execute in parallel!
+    """
+    if not machines:
+        fail("gt_parallel_recipe '{}' requires at least one machine.".format(name))
+    if len(inputs_per_item) != count:
+        fail("gt_parallel_recipe '{}' requires len(inputs_per_item) == count ({} != {}).".format(
+            name,
+            len(inputs_per_item),
+            count,
+        ))
+
+    item_name = item or name
+    num_machines = len(machines)
+    produced = []
+
+    for i in range(count):
+        slot = i % num_machines
+        prev = ":{}_{}".format(name, i - num_machines) if i >= num_machines else None
+        t_name = "{}_{}".format(name, i)
+        gt_recipe(
+            name = t_name,
+            item = item_name,
+            material = material,
+            form = form,
+            count = 1,
+            inputs = inputs_per_item[i],
+            machine = machines[slot],
+            power = power,
+            prev_on_machine = prev,
+            required_machine_type = required_machine_type,
+            min_tier = min_tier,
+            eut = eut,
+            steam_mb_per_t = steam_mb_per_t,
+            duration_ticks = duration_ticks,
+            visibility = visibility,
+        )
+        produced.append(":" + t_name)
+
+    gt_bundle(
+        name = name,
+        item = item_name,
+        items = produced,
+        visibility = visibility,
+    )
+
+# ---------------------------------------------------------------------------
+# gt_byproduct, gt_leftover, gt_trash_can
 # ---------------------------------------------------------------------------
 
 def _gt_byproduct_impl(ctx):
@@ -832,10 +1126,6 @@ gt_byproduct = rule(
     },
 )
 
-# ---------------------------------------------------------------------------
-# gt_leftover (extracts a named leftover as a first-class ItemInfo target)
-# ---------------------------------------------------------------------------
-
 def _gt_leftover_impl(ctx):
     lo_map = ctx.attr.src[LeftoversInfo].leftovers
     item_name = ctx.attr.item
@@ -859,10 +1149,6 @@ gt_leftover = rule(
     },
 )
 
-# ---------------------------------------------------------------------------
-# gt_trash_can (explicitly voids/disposes of a named leftover)
-# ---------------------------------------------------------------------------
-
 def _gt_trash_can_impl(ctx):
     lo_map = ctx.attr.src[LeftoversInfo].leftovers
     item_name = ctx.attr.item
@@ -880,6 +1166,7 @@ def _gt_trash_can_impl(ctx):
         "target": str(ctx.label),
         "item": info.item,
         "count": info.count,
+        "item_ids": info.item_ids,
         "duration_ticks": 1,
         "realtime": timing["realtime"],
         "tps": timing["tps"],

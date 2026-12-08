@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic GregTech Bazel action processor.
 
-Reads input JSON manifests, validates them, optionally waits for the real
-Minecraft tick duration (duration_ticks / tps), and emits deterministic output
-JSON manifests containing item/fluid/power metadata, energy/steam usage,
-byproducts, leftovers, and full provenance.
+Reads input JSON manifests, validates them (including physical item_id
+uniqueness), optionally waits for the real Minecraft tick duration
+(duration_ticks / tps), and emits deterministic output JSON manifests.
 """
 
 import argparse
@@ -41,11 +40,28 @@ def wait_for_ticks(spec):
     return round(wait_seconds, 4)
 
 
+def verify_unique_item_ids(input_manifests, input_consumed):
+    """Ensures no physical item_id is duplicated/reused within a single craft or bundle."""
+    seen = set()
+    for m, consumed in zip(input_manifests, input_consumed):
+        if m.get("kind") != "item":
+            continue
+        ids = m.get("item_ids", [])
+        take = consumed if consumed is not None else len(ids)
+        for item_id in ids[:take]:
+            if item_id in seen:
+                raise ValueError(
+                    f"Duplicate physical item_id '{item_id}'! Each item in a craft must be uniquely produced."
+                )
+            seen.add(item_id)
+
+
 def summarize_input(m, consumed_count=None):
     kind = m.get("kind")
     if kind == "item":
         available = m.get("count", 1)
         consumed = consumed_count if consumed_count is not None else available
+        ids = m.get("item_ids", [])
         return {
             "kind": "item",
             "target": m.get("target"),
@@ -55,6 +71,7 @@ def summarize_input(m, consumed_count=None):
             "available_count": available,
             "consumed_count": consumed,
             "leftover_count": available - consumed,
+            "consumed_item_ids": ids[:consumed],
         }
     if kind == "fluid":
         return {
@@ -96,6 +113,7 @@ def emit_leftovers(spec, recipe_info, provenance):
             "material": lo["material"],
             "form": lo["form"],
             "count": lo["count"],
+            "item_ids": lo["item_ids"],
         })
         lo_manifest = {
             "kind": "item",
@@ -104,6 +122,7 @@ def emit_leftovers(spec, recipe_info, provenance):
             "material": lo["material"],
             "form": lo["form"],
             "count": lo["count"],
+            "item_ids": lo["item_ids"],
             "leftover_of": spec["target"],
             "recipe": recipe_info,
             "provenance": provenance,
@@ -126,6 +145,9 @@ def main():
     input_manifests = [load_manifest(p) for p in input_paths]
     fluid_manifests = [load_manifest(p) for p in spec.get("fluid_manifests", [])]
     power_manifest = load_manifest(spec["power_manifest"]) if spec.get("power_manifest") else None
+    prev_manifest = load_manifest(spec["prev_on_machine_manifest"]) if spec.get("prev_on_machine_manifest") else None
+
+    verify_unique_item_ids(input_manifests, input_consumed)
 
     all_inputs = list(input_manifests) + list(fluid_manifests)
     if power_manifest is not None:
@@ -145,8 +167,45 @@ def main():
             "material": spec["material"],
             "form": spec["form"],
             "count": spec["count"],
+            "item_ids": spec["item_ids"],
             "recipe": {"type": "raw_extraction"},
             "provenance": [],
+        }
+        write_manifest(spec["output"], out)
+        return 0
+
+    if action == "bundle":
+        all_ids = []
+        for m in input_manifests:
+            all_ids.extend(m.get("item_ids", []))
+        out = {
+            "kind": "item",
+            "target": spec["target"],
+            "item": spec["item"],
+            "material": spec["material"],
+            "form": spec["form"],
+            "count": len(all_ids),
+            "item_ids": all_ids,
+            "recipe": {
+                "type": "unique_bundle",
+                "inputs": input_summaries,
+            },
+            "provenance": provenance,
+        }
+        write_manifest(spec["output"], out)
+        return 0
+
+    if action == "machine_pool":
+        out = {
+            "kind": "machine_pool",
+            "target": spec["target"],
+            "machine_type": spec["machine_type"],
+            "tier": spec["tier"],
+            "max_voltage_eu": spec["max_voltage_eu"],
+            "power_kind": spec["power_kind"],
+            "size": spec["size"],
+            "machines": spec["machines"],
+            "provenance": provenance,
         }
         write_manifest(spec["output"], out)
         return 0
@@ -171,6 +230,7 @@ def main():
             "target": spec["target"],
             "disposed_item": spec["item"],
             "disposed_count": spec["count"],
+            "disposed_item_ids": spec.get("item_ids", []),
             "wait_seconds": wait_seconds,
             "inputs": input_summaries,
             "provenance": provenance,
@@ -270,6 +330,7 @@ def main():
             "material": spec["material"],
             "form": "machine",
             "count": 1,
+            "item_ids": spec["item_ids"],
             "machine": spec["machine"],
             "recipe": {
                 "type": "machine_crafting",
@@ -291,6 +352,7 @@ def main():
             "machine": spec.get("machine"),
             "duration_ticks": duration,
             "wait_seconds": wait_seconds,
+            "serialized_after": prev_manifest.get("target") if prev_manifest else None,
             "inputs": input_summaries,
             "fluids": fluid_summaries,
         }
@@ -323,6 +385,7 @@ def main():
                 "material": bp["material"],
                 "form": bp["form"],
                 "count": bp["count"],
+                "item_ids": bp["item_ids"],
                 "byproduct_of": spec["target"],
                 "byproduct_name": bp["name"],
                 "chance_pct": bp["chance_pct"],
@@ -340,6 +403,7 @@ def main():
             "material": spec["material"],
             "form": spec["form"],
             "count": spec["count"],
+            "item_ids": spec["item_ids"],
             "recipe": recipe_info,
             "byproducts": byproduct_summaries,
             "leftovers": leftover_summaries,
